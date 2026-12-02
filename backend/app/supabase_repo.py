@@ -1,0 +1,354 @@
+"""Supabase PostgreSQL repository using PostgREST over HTTPS."""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+from app.repository import DuplicateTicketError
+
+
+def _utc_iso(dt: datetime | None = None) -> str:
+    value = dt or datetime.now(timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
+class SupabaseRepository:
+    """PostgreSQL-backed repository using Supabase PostgREST."""
+
+    def __init__(self, supabase_url: str, service_role_key: str) -> None:
+        self.base_url = supabase_url.rstrip('/') + '/rest/v1'
+        self.headers = {
+            'apikey': service_role_key,
+            'Authorization': f'Bearer {service_role_key}',
+            'Content-Type': 'application/json',
+        }
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, str] | list[tuple[str, str]] | None = None,
+        json_body: Any = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        headers = dict(self.headers)
+        if extra_headers:
+            headers.update(extra_headers)
+        return httpx.request(
+            method,
+            f'{self.base_url}{path}',
+            params=params,
+            json=json_body,
+            headers=headers,
+            timeout=10.0,
+        )
+
+    def list_demo_users(self) -> list[dict[str, Any]]:
+        return []
+
+    def get_user_membership(self, user_id: str, workspace_id: str | None = None) -> dict[str, Any] | None:
+        params: list[tuple[str, str]] = [
+            ('user_id', f'eq.{user_id}'),
+            ('select', 'workspace_id,role,workspaces(name)'),
+            ('limit', '1'),
+        ]
+        if workspace_id:
+            params.append(('workspace_id', f'eq.{workspace_id}'))
+        resp = self._request('GET', '/memberships', params=params)
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        if not rows:
+            return None
+        row = rows[0]
+        ws = row.get('workspaces') or {}
+        return {
+            'id': user_id,
+            'email': '',
+            'name': '',
+            'workspace_id': row['workspace_id'],
+            'workspace_name': ws.get('name', 'Workspace'),
+            'role': row['role'],
+        }
+
+    # --- Transactions ---
+
+    @staticmethod
+    def _normalize_tx(row: dict[str, Any]) -> dict[str, Any]:
+        tickets_rel = row.pop('tickets', None)
+        first_ticket = None
+        if isinstance(tickets_rel, list) and tickets_rel:
+            first_ticket = tickets_rel[0]
+        elif isinstance(tickets_rel, dict):
+            first_ticket = tickets_rel
+        row['ticket_id'] = first_ticket['id'] if first_ticket else None
+        row['ticket_status'] = first_ticket['status'] if first_ticket else None
+        if first_ticket and 'summary' in first_ticket:
+            row['ticket_summary'] = first_ticket['summary']
+        return row
+
+    def list_transactions(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        search: str | None = None,
+    ) -> list[dict[str, Any]]:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('select', '*,tickets(id,status)'),
+            ('order', 'created_at.desc,reference.asc'),
+        ]
+        if status and status != 'all':
+            params.append(('status', f'eq.{status}'))
+        if from_iso:
+            params.append(('created_at', f'gte.{from_iso}'))
+        if to_iso:
+            params.append(('created_at', f'lte.{to_iso}'))
+        if search and search.strip():
+            term = search.strip()
+            params.append(('or', f'(reference.ilike.*{term}*,customer_label.ilike.*{term}*,failure_code.ilike.*{term}*)'))
+        resp = self._request('GET', '/transactions', params=params)
+        resp.raise_for_status()
+        return [self._normalize_tx(r) for r in resp.json()]
+
+    def get_transaction(self, workspace_id: str, transaction_id: str) -> dict[str, Any] | None:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('id', f'eq.{transaction_id}'),
+            ('select', '*,tickets(id,status,summary)'),
+            ('limit', '1'),
+        ]
+        resp = self._request('GET', '/transactions', params=params)
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return self._normalize_tx(rows[0]) if rows else None
+
+    def get_transaction_by_reference(self, workspace_id: str, reference: str) -> dict[str, Any] | None:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('reference', f'ilike.{reference.strip()}'),
+            ('select', '*,tickets(id,status)'),
+            ('limit', '1'),
+        ]
+        resp = self._request('GET', '/transactions', params=params)
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return self._normalize_tx(rows[0]) if rows else None
+
+    # --- Tickets ---
+
+    @staticmethod
+    def _normalize_ticket(row: dict[str, Any]) -> dict[str, Any]:
+        tx = row.pop('transactions', None) or {}
+        row['transaction_reference'] = tx.get('reference')
+        row['customer_label'] = tx.get('customer_label')
+        row['amount_minor'] = tx.get('amount_minor')
+        row['currency'] = tx.get('currency')
+        row['transaction_status'] = tx.get('status')
+        row['failure_code'] = tx.get('failure_code')
+        return row
+
+    def list_tickets(self, workspace_id: str) -> list[dict[str, Any]]:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
+            ('order', 'created_at.desc'),
+        ]
+        resp = self._request('GET', '/tickets', params=params)
+        resp.raise_for_status()
+        return [self._normalize_ticket(r) for r in resp.json()]
+
+    def get_ticket_by_transaction(self, workspace_id: str, transaction_id: str) -> dict[str, Any] | None:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('transaction_id', f'eq.{transaction_id}'),
+            ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
+            ('limit', '1'),
+        ]
+        resp = self._request('GET', '/tickets', params=params)
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return self._normalize_ticket(rows[0]) if rows else None
+
+    def get_ticket(self, workspace_id: str, ticket_id: str) -> dict[str, Any] | None:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('id', f'eq.{ticket_id}'),
+            ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
+            ('limit', '1'),
+        ]
+        resp = self._request('GET', '/tickets', params=params)
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return self._normalize_ticket(rows[0]) if rows else None
+
+    def create_ticket(
+        self,
+        workspace_id: str,
+        transaction_id: str,
+        created_by: str,
+        summary: str,
+    ) -> dict[str, Any]:
+        payload = {
+            'id': str(uuid.uuid4()),
+            'workspace_id': workspace_id,
+            'transaction_id': transaction_id,
+            'summary': summary,
+            'status': 'open',
+            'created_by': created_by,
+        }
+        resp = self._request(
+            'POST',
+            '/tickets',
+            json_body=payload,
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        if resp.status_code == 409:
+            raise DuplicateTicketError('Ticket already exists for this transaction.')
+        if resp.status_code >= 400:
+            body_text = resp.text.lower()
+            if 'duplicate' in body_text or 'unique' in body_text or '23505' in body_text:
+                raise DuplicateTicketError('Ticket already exists for this transaction.')
+            resp.raise_for_status()
+        created = self.get_ticket(workspace_id, payload['id'])
+        assert created is not None
+        return created
+
+    # --- Runs & Run Events ---
+
+    def create_run(
+        self,
+        workspace_id: str,
+        actor_id: str,
+        intent: dict[str, Any],
+        plan: dict[str, Any],
+        plan_hash: str,
+        status: str,
+        expires_at: str,
+    ) -> dict[str, Any]:
+        payload = {
+            'id': str(uuid.uuid4()),
+            'workspace_id': workspace_id,
+            'actor_id': actor_id,
+            'intent': intent,
+            'plan': plan,
+            'plan_hash': plan_hash,
+            'status': status,
+            'expires_at': expires_at,
+            'result': {},
+        }
+        resp = self._request(
+            'POST',
+            '/runs',
+            json_body=payload,
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        resp.raise_for_status()
+        return resp.json()[0]
+
+    def get_run(self, workspace_id: str, run_id: str) -> dict[str, Any] | None:
+        resp = self._request(
+            'GET',
+            '/runs',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('id', f'eq.{run_id}'), ('limit', '1')],
+        )
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def list_runs(self, workspace_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        resp = self._request(
+            'GET',
+            '/runs',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('order', 'created_at.desc'), ('limit', str(limit))],
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def approve_run(self, workspace_id: str, run_id: str, approved_by: str) -> dict[str, Any] | None:
+        resp = self._request(
+            'PATCH',
+            '/runs',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('id', f'eq.{run_id}'), ('status', 'eq.planned')],
+            json_body={'status': 'approved', 'approved_by': approved_by, 'approved_at': _utc_iso()},
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def transition_run_to_running(
+        self,
+        workspace_id: str,
+        run_id: str,
+        expected_statuses: tuple[str, ...],
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any] | None:
+        status_list = ','.join(expected_statuses)
+        patch_body: dict[str, Any] = {'status': 'running'}
+        if idempotency_key is not None:
+            patch_body['idempotency_key'] = idempotency_key
+        resp = self._request(
+            'PATCH',
+            '/runs',
+            params=[
+                ('workspace_id', f'eq.{workspace_id}'),
+                ('id', f'eq.{run_id}'),
+                ('status', f'in.({status_list})'),
+            ],
+            json_body=patch_body,
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def finish_run(self, workspace_id: str, run_id: str, status: str, result: dict[str, Any]) -> dict[str, Any]:
+        resp = self._request(
+            'PATCH',
+            '/runs',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('id', f'eq.{run_id}')],
+            json_body={'status': status, 'result': result},
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        resp.raise_for_status()
+        return resp.json()[0]
+
+    def add_run_event(self, run_id: str, action: str, status: str, detail: dict[str, Any]) -> dict[str, Any]:
+        resp = self._request(
+            'POST',
+            '/run_events',
+            json_body={'run_id': run_id, 'action': action, 'status': status, 'detail': detail},
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        resp.raise_for_status()
+        return resp.json()[0]
+
+    def list_run_events(self, workspace_id: str, run_id: str) -> list[dict[str, Any]]:
+        run = self.get_run(workspace_id, run_id)
+        if not run:
+            return []
+        resp = self._request(
+            'GET',
+            '/run_events',
+            params=[('run_id', f'eq.{run_id}'), ('order', 'id.asc')],
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
+def is_supabase_configured() -> bool:
+    return bool((os.getenv('SUPABASE_URL') or '').strip() and (os.getenv('SUPABASE_SERVICE_ROLE_KEY') or '').strip())

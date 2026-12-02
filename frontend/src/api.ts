@@ -96,8 +96,19 @@ export const api = {
     return request<{ workspace_id: string; items: Transaction[] }>(`/transactions${suffix}`, token);
   },
 
-  listTickets: (token?: string, limit = 50) =>
-    request<{ workspace_id: string; items: Ticket[] }>(`/tickets?limit=${limit}`, token),
+  listTickets: (token?: string, params?: { status?: string; search?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.status && params.status !== 'all') qs.set('status', params.status);
+    if (params?.search) qs.set('search', params.search);
+    qs.set('limit', String(params?.limit ?? 50));
+    return request<{ workspace_id: string; items: Ticket[] }>(`/tickets?${qs.toString()}`, token);
+  },
+
+  updateTicketStatus: (ticketId: string, status: 'open' | 'resolved') =>
+    request<{ ticket: Ticket; verified: boolean }>(`/tickets/${ticketId}`, undefined, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
 
   createTicket: (token: string | undefined, transaction_id: string, summary: string) =>
     request<{ ticket: Ticket; verified: boolean }>('/tickets', token, {
@@ -105,8 +116,35 @@ export const api = {
       body: JSON.stringify({ transaction_id, summary }),
     }),
 
-  listProducts: (token?: string) =>
-    request<{ workspace_id: string; items: Product[] }>('/products', token),
+  listProducts: (
+    token?: string,
+    params?: {
+      category?: string;
+      max_price_minor?: number;
+      availability?: string;
+      search?: string;
+      sort_by?: string;
+      limit?: number;
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.max_price_minor !== undefined) qs.set('max_price_minor', String(params.max_price_minor));
+    if (params?.availability && params.availability !== 'all') qs.set('availability', params.availability);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.sort_by) qs.set('sort_by', params.sort_by);
+    qs.set('limit', String(params?.limit ?? 50));
+    return request<{ workspace_id: string; items: Product[] }>(`/products?${qs.toString()}`, token);
+  },
+
+  getMonthlyReport: (params?: { from?: string; to?: string; days?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.days) qs.set('days', String(params.days));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<import('./types').MonthlyReport>(`/reports/monthly${suffix}`);
+  },
 
   interpretIntent: (token: string | undefined, text: string, context: IntentContext) =>
     request<StructuredIntent>('/intents/interpret', token, {
@@ -167,17 +205,26 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  downloadMonthlyCsv: async (days = 30): Promise<void> => {
+  downloadMonthlyCsv: async (params?: { from?: string; to?: string; days?: number } | number): Promise<void> => {
     const token = await getValidAccessToken();
     const headers = new Headers();
     if (token) headers.set('Authorization', `Bearer ${token}`);
-    const resp = await fetch(`${API_BASE_URL}/reports/monthly.csv?days=${days}`, { headers });
+    const qs = new URLSearchParams();
+    if (typeof params === 'number') {
+      qs.set('days', String(params));
+    } else if (params) {
+      if (params.from) qs.set('from', params.from);
+      if (params.to) qs.set('to', params.to);
+      if (params.days) qs.set('days', String(params.days));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const resp = await fetch(`${API_BASE_URL}/reports/monthly.csv${suffix}`, { headers });
     if (!resp.ok) throw new Error('Unable to export CSV report.');
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `intentos-report-${days}d.csv`;
+    a.download = `intentos-report.csv`;
     a.click();
     URL.revokeObjectURL(url);
   },

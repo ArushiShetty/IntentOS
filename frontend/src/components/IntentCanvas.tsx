@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 
 import { api } from '../api';
-import { dispatchUiActions } from '../uiDispatcher';
+import { dispatchUiActions, type UiDispatchHandlers } from '../uiDispatcher';
 import type {
   IntentContext,
+  MonthlyReport,
   Product,
   Role,
   RunEvent,
@@ -21,8 +22,7 @@ interface IntentCanvasProps {
   currentRoute: string;
   initialRun?: RunRecord | null;
   initialEvents?: RunEvent[];
-  onNavigate: (path: string) => void;
-  onSelectTransaction: (tx: Transaction | null, openDetail: boolean) => void;
+  dispatchHandlers: UiDispatchHandlers;
   onClearContextTx: () => void;
   onWriteCompleted: () => Promise<void>;
 }
@@ -89,8 +89,7 @@ export function IntentCanvas({
   currentRoute,
   initialRun,
   initialEvents,
-  onNavigate,
-  onSelectTransaction,
+  dispatchHandlers,
   onClearContextTx,
   onWriteCompleted,
 }: IntentCanvasProps) {
@@ -164,24 +163,28 @@ export function IntentCanvas({
       setRun(planned.run);
       setEvents(planned.events);
 
-      // Dispatch UI navigation if server emitted allowlisted UI actions
       const uiActions = (planned.run.result?.ui_actions || []) as UiActionCommand[];
       const fetchedTx = (planned.run.result?.transaction || null) as Transaction | null;
       const relatedTicket = planned.run.result?.related_ticket as Record<string, unknown> | null | undefined;
-      if (interpreted.objective === 'investigate_payment' && fetchedTx && uiActions.length > 0) {
-        const mergedTx: Transaction = {
-          ...fetchedTx,
-          ticket_id: (relatedTicket?.id as string | undefined) ?? fetchedTx.ticket_id ?? null,
-          ticket_status: (relatedTicket?.status as string | undefined) ?? fetchedTx.ticket_status ?? null,
-          ticket_summary: (relatedTicket?.summary as string | undefined) ?? fetchedTx.ticket_summary ?? null,
-        };
+      const comparison = planned.run.result?.comparison as { products?: Product[] } | undefined;
+      const report = (planned.run.result?.report || null) as MonthlyReport | null;
+
+      if (uiActions.length > 0) {
+        const mergedTx: Transaction | null = fetchedTx
+          ? {
+              ...fetchedTx,
+              ticket_id: (relatedTicket?.id as string | undefined) ?? fetchedTx.ticket_id ?? null,
+              ticket_status: (relatedTicket?.status as string | undefined) ?? fetchedTx.ticket_status ?? null,
+              ticket_summary: (relatedTicket?.summary as string | undefined) ?? fetchedTx.ticket_summary ?? null,
+            }
+          : null;
         const outcome = dispatchUiActions(
           uiActions,
-          mergedTx,
+          { fetchedTx: mergedTx, comparedProducts: comparison?.products, report },
           currentRoute,
           contextTx?.id ?? null,
           detailOpen,
-          { navigate: onNavigate, setSelectedTransaction: onSelectTransaction },
+          dispatchHandlers,
         );
         if (outcome.confirmedActions.length > 0) {
           await api.acknowledgeUiActions(planned.run.id, {
@@ -222,6 +225,25 @@ export function IntentCanvas({
       setEvents(res.events);
       if (res.run.status === 'completed') {
         await onWriteCompleted();
+        const uiActions = (res.run.result?.ui_actions || []) as UiActionCommand[];
+        if (uiActions.length > 0) {
+          const outcome = dispatchUiActions(
+            uiActions,
+            {},
+            currentRoute,
+            contextTx?.id ?? null,
+            detailOpen,
+            dispatchHandlers,
+          );
+          if (outcome.confirmedActions.length > 0) {
+            await api.acknowledgeUiActions(res.run.id, {
+              confirmed_actions: outcome.confirmedActions,
+              route: outcome.finalRoute,
+              selected_transaction_id: outcome.selectedTransactionId,
+              detail_open: outcome.detailOpen,
+            });
+          }
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Approval and execution failed.');
@@ -240,6 +262,25 @@ export function IntentCanvas({
       setEvents(res.events);
       if (res.run.status === 'completed') {
         await onWriteCompleted();
+        const uiActions = (res.run.result?.ui_actions || []) as UiActionCommand[];
+        if (uiActions.length > 0) {
+          const outcome = dispatchUiActions(
+            uiActions,
+            {},
+            currentRoute,
+            contextTx?.id ?? null,
+            detailOpen,
+            dispatchHandlers,
+          );
+          if (outcome.confirmedActions.length > 0) {
+            await api.acknowledgeUiActions(res.run.id, {
+              confirmed_actions: outcome.confirmedActions,
+              route: outcome.finalRoute,
+              selected_transaction_id: outcome.selectedTransactionId,
+              detail_open: outcome.detailOpen,
+            });
+          }
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Retry failed.');

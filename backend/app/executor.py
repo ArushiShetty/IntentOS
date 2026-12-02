@@ -1,4 +1,4 @@
-"""Deterministic workflow executor with distinct server verification vs client UI dispatch."""
+"""Universal workflow executor with server verification vs client UI dispatch."""
 from __future__ import annotations
 
 from collections import Counter
@@ -8,13 +8,23 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from app.auth import ActorContext, is_production_mode, require_write_role
+from app.intent import previous_calendar_month_bounds
 from app.registry import SPEC_BY_NAME, compute_plan_hash
 from app.repository import DEMO_WORKSPACE_ID, DuplicateTicketError
 
 ALLOWLISTED_UI_ACTIONS = frozenset({
     'NAVIGATE_TO_SERVICE',
+    'SET_TRANSACTION_FILTERS',
     'SELECT_TRANSACTION',
     'OPEN_TRANSACTION_DETAIL',
+    'SET_PRODUCT_FILTERS',
+    'SELECT_PRODUCTS',
+    'OPEN_COMPARISON',
+    'SET_REPORT_DATE_RANGE',
+    'OPEN_REPORT',
+    'OPEN_SUPPORT',
+    'SELECT_TICKETS',
+    'finalize_support_handoff',
 })
 
 
@@ -77,6 +87,7 @@ def execute_run(
         'transactions': [],
         'transaction': None,
         'related_ticket': None,
+        'tickets': [],
         'unresolved_failed': [],
         'created_tickets': [],
         'skipped_existing': [],
@@ -96,7 +107,7 @@ def execute_run(
             action_name = step['name']
             action_type = step.get('action_type') or SPEC_BY_NAME[action_name].action_type
 
-            if simulate_transient_failure and action_name in ('fetch_transactions', 'query_unresolved_failed', 'fetch_selected_products'):
+            if simulate_transient_failure and action_name in ('fetch_transactions', 'query_unresolved_failed', 'fetch_selected_products', 'aggregate_monthly_report'):
                 if is_production_mode() or actor.workspace_id != DEMO_WORKSPACE_ID:
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
@@ -106,32 +117,26 @@ def execute_run(
                     run_id,
                     action_name,
                     'failed',
-                    {
-                        'layer': 'server_data',
-                        'error': 'Simulated transient read timeout.',
-                        'retry_allowed': True,
-                    },
+                    {'layer': 'server_data', 'error': 'Simulated transient read timeout.', 'retry_allowed': True},
                 )
                 finished = repo.finish_run(
                     actor.workspace_id,
                     run_id,
                     'failed',
-                    {
-                        'error': f'Simulated transient read timeout during {action_name}.',
-                        'retry_allowed': True,
-                    },
+                    {'error': f'Simulated transient read timeout during {action_name}.', 'retry_allowed': True},
                 )
                 return {'run': finished, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
             if action_type == 'ui':
                 ui_cmd = _build_ui_action(action_name, intent, state_bag)
-                state_bag['ui_actions'].append(ui_cmd)
-                repo.add_run_event(
-                    run_id,
-                    action_name,
-                    'dispatched_to_client',
-                    {'layer': 'client_ui', 'params': ui_cmd['params']},
-                )
+                if ui_cmd is not None:
+                    state_bag['ui_actions'].append(ui_cmd)
+                    repo.add_run_event(
+                        run_id,
+                        action_name,
+                        'dispatched_to_client',
+                        {'layer': 'client_ui', 'params': ui_cmd['params']},
+                    )
             else:
                 detail = _execute_step(action_name, actor, repo, intent, plan_obj, state_bag)
                 detail['layer'] = 'server_data'
@@ -155,8 +160,8 @@ def acknowledge_ui_actions(
     repo: Any,
     confirmed_actions: list[str],
     route: str,
-    selected_transaction_id: str | None,
-    detail_open: bool,
+    selected_transaction_id: str | None = None,
+    detail_open: bool = False,
 ) -> dict[str, Any]:
     """Record client UI state confirmation distinctly from server-side data verification."""
     run = repo.get_run(actor.workspace_id, run_id)
@@ -187,17 +192,70 @@ def acknowledge_ui_actions(
     return {'run': run, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
 
-def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, Any]) -> dict[str, Any]:
-    tx = bag.get('transaction') or {}
-    tx_id = tx.get('id') or intent.get('transaction_id')
-    tx_ref = tx.get('reference') or intent.get('transaction_reference')
+def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, Any]) -> dict[str, Any] | None:
+    obj = intent.get('objective')
+    filters = intent.get('filters') or {}
+
     if action_name == 'NAVIGATE_TO_SERVICE':
-        return {'type': 'NAVIGATE_TO_SERVICE', 'params': {'service': 'transactions', 'route': '/app/transactions'}}
-    if action_name == 'SELECT_TRANSACTION':
-        return {'type': 'SELECT_TRANSACTION', 'params': {'transaction_id': tx_id, 'reference': tx_ref}}
-    if action_name == 'OPEN_TRANSACTION_DETAIL':
-        return {'type': 'OPEN_TRANSACTION_DETAIL', 'params': {'transaction_id': tx_id, 'reference': tx_ref}}
-    raise RuntimeError(f'Unsupported UI action: {action_name}')
+        svc = intent.get('target_service') or 'transactions'
+        if svc == 'unknown':
+            svc = 'transactions'
+        return {'type': 'NAVIGATE_TO_SERVICE', 'params': {'service': svc, 'route': f'/app/{svc}'}}
+
+    if action_name == 'SET_TRANSACTION_FILTERS':
+        return {
+            'type': 'SET_TRANSACTION_FILTERS',
+            'params': {'status': filters.get('status', 'failed'), 'search': ''},
+        }
+
+    if action_name in ('SELECT_TRANSACTION', 'OPEN_TRANSACTION_DETAIL'):
+        tx = bag.get('transaction') or {}
+        return {
+            'type': action_name,
+            'params': {
+                'transaction_id': tx.get('id') or intent.get('transaction_id'),
+                'reference': tx.get('reference') or intent.get('transaction_reference'),
+            },
+        }
+
+    if action_name == 'SET_PRODUCT_FILTERS':
+        return {
+            'type': 'SET_PRODUCT_FILTERS',
+            'params': {
+                'category': filters.get('category', 'all'),
+                'max_price_minor': filters.get('max_price_minor'),
+                'sort_by': filters.get('sort_by', 'price_asc'),
+            },
+        }
+
+    if action_name in ('SELECT_PRODUCTS', 'OPEN_COMPARISON'):
+        return {
+            'type': action_name,
+            'params': {'product_ids': intent.get('product_ids') or [p['id'] for p in (bag.get('products') or [])]},
+        }
+
+    if action_name in ('SET_REPORT_DATE_RANGE', 'OPEN_REPORT'):
+        rep = bag.get('report') or {}
+        return {
+            'type': action_name,
+            'params': {
+                'date_from': rep.get('date_from') or filters.get('date_from'),
+                'date_to': rep.get('date_to') or filters.get('date_to'),
+                'period_label': rep.get('period_label') or filters.get('period_label'),
+            },
+        }
+
+    if action_name == 'OPEN_SUPPORT':
+        return {'type': 'OPEN_SUPPORT', 'params': {'status': filters.get('status', 'all')}}
+
+    if action_name == 'SELECT_TICKETS':
+        created_ids = [tk['id'] for tk in (bag.get('created_tickets') or [])]
+        return {'type': 'SELECT_TICKETS', 'params': {'ticket_ids': created_ids}}
+
+    if action_name == 'finalize_support_handoff':
+        return None
+
+    raise RuntimeError(f'Unsupported UI action for {obj}: {action_name}')
 
 
 def _execute_step(
@@ -209,6 +267,7 @@ def _execute_step(
     bag: dict[str, Any],
 ) -> dict[str, Any]:
     ws_id = actor.workspace_id
+    filters = intent.get('filters') or {}
 
     if action_name == 'fetch_transaction_by_id':
         tx_id = intent.get('transaction_id')
@@ -226,6 +285,14 @@ def _execute_step(
         bag['related_ticket'] = ticket
         return {'ticket_exists': ticket is not None, 'ticket_id': ticket['id'] if ticket else None}
 
+    if action_name == 'fetch_transactions':
+        days = intent.get('time_range_days')
+        status_f = filters.get('status')
+        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat() if isinstance(days, int) and days > 0 else None
+        txs = repo.list_transactions(ws_id, status=status_f, from_iso=from_iso, limit=100)
+        bag['transactions'] = txs
+        return {'count': len(txs), 'status_filter': status_f or 'all', 'time_range_days': days}
+
     if action_name == 'query_unresolved_failed':
         approved_ids = set(plan_obj.get('target_transaction_ids') or [])
         days = intent.get('time_range_days') or 7
@@ -233,27 +300,13 @@ def _execute_step(
         unresolved = repo.list_transactions(ws_id, status='failed', from_iso=from_iso, unresolved_only=True, limit=200)
         scoped = [tx for tx in unresolved if tx['id'] in approved_ids]
         bag['unresolved_failed'] = scoped
-        return {
-            'approved_scope_count': len(approved_ids),
-            'eligible_count': len(scoped),
-            'references': [tx['reference'] for tx in scoped],
-        }
+        return {'approved_scope_count': len(approved_ids), 'eligible_count': len(scoped), 'references': [tx['reference'] for tx in scoped]}
 
-    if action_name == 'fetch_transactions':
-        days = intent.get('time_range_days')
-        from_iso = None
-        if isinstance(days, int) and days > 0:
-            from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        txs = repo.list_transactions(ws_id, from_iso=from_iso, limit=200)
-        bag['transactions'] = txs
-        return {'count': len(txs), 'time_range_days': days}
-
-    if action_name == 'filter_unresolved_failed':
-        approved_ids = set(plan_obj.get('target_transaction_ids') or [])
-        txs = bag.get('transactions') or []
-        unresolved = [tx for tx in txs if tx['status'] == 'failed' and not tx.get('ticket_id') and tx['id'] in approved_ids]
-        bag['unresolved_failed'] = unresolved
-        return {'unresolved_count': len(unresolved), 'references': [tx['reference'] for tx in unresolved]}
+    if action_name == 'fetch_tickets':
+        st = filters.get('status') or 'all'
+        tks = repo.list_tickets(ws_id, status=st, limit=50)
+        bag['tickets'] = tks
+        return {'count': len(tks), 'status_filter': st}
 
     if action_name == 'create_batch_tickets':
         require_write_role(actor)
@@ -284,24 +337,37 @@ def _execute_step(
         return {'verified_count': len(verified_ids), 'ticket_ids': verified_ids}
 
     if action_name == 'aggregate_monthly_report':
-        txs = bag.get('transactions') or []
+        default_from, default_to, default_label = previous_calendar_month_bounds()
+        date_from = filters.get('date_from') or default_from
+        date_to = filters.get('date_to') or default_to
+        period_label = filters.get('period_label') or default_label
+        txs = repo.list_transactions(ws_id, from_iso=date_from, to_iso=date_to, limit=200)
         status_counts = Counter(tx['status'] for tx in txs)
         failure_counts = Counter(tx['failure_code'] for tx in txs if tx['status'] == 'failed' and tx.get('failure_code'))
         total_minor = sum(tx['amount_minor'] for tx in txs)
+        succeeded_minor = sum(tx['amount_minor'] for tx in txs if tx['status'] == 'succeeded')
         failed_minor = sum(tx['amount_minor'] for tx in txs if tx['status'] == 'failed')
-        days = intent.get('time_range_days') or 30
         report = {
+            'date_from': date_from,
+            'date_to': date_to,
+            'period_label': period_label,
             'total_transactions': len(txs),
             'total_amount_minor': total_minor,
+            'succeeded_amount_minor': succeeded_minor,
             'failed_amount_minor': failed_minor,
             'currency': 'INR',
             'status_breakdown': dict(status_counts),
             'failure_codes': dict(failure_counts),
-            'time_range_days': days,
-            'csv_path': f'/reports/monthly.csv?days={days}',
         }
         bag['report'] = report
-        return {'total_transactions': len(txs), 'failed_amount_minor': failed_minor}
+        return {'period_label': period_label, 'total_transactions': len(txs), 'succeeded_amount_minor': succeeded_minor}
+
+    if action_name == 'generate_csv_report':
+        rep = bag.get('report') or {}
+        d_from = rep.get('date_from', '')
+        d_to = rep.get('date_to', '')
+        rep['csv_path'] = f'/reports/monthly.csv?from={d_from}&to={d_to}'
+        return {'csv_ready': True, 'period_label': rep.get('period_label')}
 
     if action_name == 'fetch_selected_products':
         pids = intent.get('product_ids') or []
@@ -319,7 +385,7 @@ def _execute_step(
         comparison = {
             'products': products,
             'highlights': {
-                'lowest_monthly_price': lowest_price['name'],
+                'lowest_price': lowest_price['name'],
                 'fastest_settlement_sla': fastest_sla['name'],
                 'lowest_transaction_fee': lowest_fee['name'],
             },
@@ -332,29 +398,23 @@ def _execute_step(
 
 def _build_result_payload(intent: dict[str, Any], bag: dict[str, Any]) -> dict[str, Any]:
     obj = intent.get('objective')
+    base = {'objective': obj, 'ui_actions': bag.get('ui_actions') or []}
     if obj == 'investigate_payment':
-        return {
-            'objective': obj,
-            'transaction': bag.get('transaction'),
-            'related_ticket': bag.get('related_ticket'),
-            'ui_actions': bag.get('ui_actions') or [],
-        }
+        return {**base, 'transaction': bag.get('transaction'), 'related_ticket': bag.get('related_ticket')}
+    if obj == 'filter_payments':
+        return {**base, 'transactions': bag.get('transactions') or [], 'filters': intent.get('filters') or {}}
     if obj == 'triage_failed_payments':
         return {
-            'objective': obj,
+            **base,
             'unresolved_found': len(bag.get('unresolved_failed') or []),
             'created_tickets': bag.get('created_tickets') or [],
             'verified_ticket_ids': bag.get('verified_tickets') or [],
             'skipped_duplicates': bag.get('skipped_existing') or [],
         }
+    if obj == 'list_tickets':
+        return {**base, 'tickets': bag.get('tickets') or []}
     if obj == 'monthly_report':
-        return {
-            'objective': obj,
-            'report': bag.get('report'),
-        }
+        return {**base, 'report': bag.get('report')}
     if obj == 'compare_products':
-        return {
-            'objective': obj,
-            'comparison': bag.get('comparison'),
-        }
-    return {'objective': obj}
+        return {**base, 'comparison': bag.get('comparison')}
+    return base

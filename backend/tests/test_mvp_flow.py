@@ -238,12 +238,15 @@ def test_preapproval_scope_zero_eligible_noop_csv_and_recovery():
     assert noop['plan']['status'] == 'no_op_satisfied'
     assert noop['plan']['requires_approval'] is False
 
-    # Monthly report + CSV export
+    # Monthly report (previous calendar month) + CSV export
     rep_int = client.post(
         '/intents/interpret',
         headers=op_headers,
         json={'text': "Prepare a report using last month's data."},
     ).json()
+    assert rep_int['target_service'] == 'reports'
+    assert rep_int['filters']['period'] == 'previous_calendar_month'
+
     rep_fail = client.post(
         '/runs/plan',
         headers=op_headers,
@@ -254,12 +257,49 @@ def test_preapproval_scope_zero_eligible_noop_csv_and_recovery():
 
     rep_ok = client.post(f'/runs/{rep_fail["run"]["id"]}/execute', headers=op_headers, json={}).json()
     assert rep_ok['run']['status'] == 'completed'
-    assert rep_ok['run']['result']['report']['total_transactions'] >= 20
+    report_data = rep_ok['run']['result']['report']
+    assert 'succeeded_amount_minor' in report_data
+    assert 'date_from' in report_data and 'date_to' in report_data
 
-    csv_resp = client.get('/reports/monthly.csv?days=30', headers=op_headers)
+    csv_resp = client.get(report_data['csv_path'], headers=op_headers)
     assert csv_resp.status_code == 200
     assert 'text/csv' in csv_resp.headers['content-type']
-    assert 'PAY-SYN-1001' in csv_resp.text
+
+
+def test_laptop_comparison_and_ticket_status_update():
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    viewer_headers = _login(client, '10000000-0000-4000-8000-000000000003')
+
+    # Parameterized product comparison: "Compare three laptops under ₹80,000."
+    lap_int = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Compare three laptops under ₹80,000.'},
+    ).json()
+    assert lap_int['objective'] == 'compare_products'
+    assert lap_int['target_service'] == 'products'
+    assert lap_int['clarification_needed'] is False
+    assert len(lap_int['product_ids']) == 3
+
+    lap_run = client.post(
+        '/runs/plan',
+        headers=op_headers,
+        json={'intent': lap_int, 'auto_execute_readonly': True},
+    ).json()['run']
+    assert lap_run['status'] == 'completed'
+    compared = lap_run['result']['comparison']['products']
+    assert len(compared) == 3
+    assert all(p['category'] == 'Laptop' and p['monthly_price_minor'] <= 8000000 for p in compared)
+
+    # Support ticket status update (operator allowed, viewer denied)
+    tks = client.get('/tickets?status=open', headers=op_headers).json()['items']
+    assert len(tks) >= 1
+    tk_id = tks[0]['id']
+    assert client.patch(f'/tickets/{tk_id}', headers=viewer_headers, json={'status': 'resolved'}).status_code == 403
+    upd = client.patch(f'/tickets/{tk_id}', headers=op_headers, json={'status': 'resolved'})
+    assert upd.status_code == 200
+    assert upd.json()['ticket']['status'] == 'resolved'
 
 
 def test_production_mode_disables_dev_auth_and_fault_simulation(monkeypatch):

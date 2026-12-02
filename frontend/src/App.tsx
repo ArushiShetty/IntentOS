@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { api } from './api';
 import { clearStoredSession, getValidAccessToken, loadStoredSession } from './authSession';
@@ -8,22 +8,40 @@ import { GlobalIntentBar } from './components/GlobalIntentBar';
 import { HistoryView } from './components/HistoryView';
 import { IntentCanvas } from './components/IntentCanvas';
 import { LandingPage } from './components/LandingPage';
+import { ProductsView } from './components/ProductsView';
+import { ReportsView } from './components/ReportsView';
 import { TicketsView } from './components/TicketsView';
 import { TransactionsView } from './components/TransactionsView';
-import type { NavTab, RunEvent, RunRecord, SessionUser, Ticket, Transaction, TransactionFilters } from './types';
+import type {
+  MonthlyReport,
+  NavTab,
+  Product,
+  ProductFilters,
+  RunEvent,
+  RunRecord,
+  SessionUser,
+  Ticket,
+  Transaction,
+  TransactionFilters,
+} from './types';
+import type { UiDispatchHandlers } from './uiDispatcher';
 
 const NAV_ITEMS: { id: NavTab; label: string; path: string }[] = [
   { id: 'overview', label: 'Overview', path: '/app/overview' },
   { id: 'intent', label: 'Intent Studio', path: '/app/intent' },
-  { id: 'transactions', label: 'Transactions', path: '/app/transactions' },
-  { id: 'tickets', label: 'Tickets', path: '/app/tickets' },
+  { id: 'products', label: 'Products', path: '/app/products' },
+  { id: 'transactions', label: 'Payments', path: '/app/transactions' },
+  { id: 'tickets', label: 'Support', path: '/app/tickets' },
+  { id: 'reports', label: 'Reports', path: '/app/reports' },
   { id: 'history', label: 'History', path: '/app/history' },
 ];
 
 function tabFromPath(pathname: string): NavTab {
   if (pathname.startsWith('/app/intent')) return 'intent';
+  if (pathname.startsWith('/app/products')) return 'products';
   if (pathname.startsWith('/app/transactions')) return 'transactions';
   if (pathname.startsWith('/app/tickets')) return 'tickets';
+  if (pathname.startsWith('/app/reports')) return 'reports';
   if (pathname.startsWith('/app/history')) return 'history';
   return 'overview';
 }
@@ -35,17 +53,32 @@ export function App() {
   const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(loadStoredSession()));
   const [productionMode, setProductionMode] = useState(false);
 
-  // Shared typed application state
+  // Shared typed application state across all 4 services
   const [transactions, setTransactions] = useState<Transaction[] | null>(null);
+  const [products, setProducts] = useState<Product[] | null>(null);
   const [tickets, setTickets] = useState<Ticket[] | null>(null);
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
+
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({
-    status: 'all',
+  const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({ status: 'all', search: '' });
+
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [comparisonOpen, setComparisonOpen] = useState(false);
+  const [productFilters, setProductFilters] = useState<ProductFilters>({
+    category: 'all',
+    maxPriceInr: '',
+    sortBy: 'price_asc',
     search: '',
   });
-  const [selectedProductIds] = useState<string[]>([]);
+
+  const [report, setReport] = useState<MonthlyReport | null>(null);
+  const [reportDateFrom, setReportDateFrom] = useState('');
+  const [reportDateTo, setReportDateTo] = useState('');
+
+  const [ticketFilterStatus, setTicketFilterStatus] = useState<'all' | 'open' | 'resolved'>('all');
+  const [highlightedTicketIds, setHighlightedTicketIds] = useState<string[]>([]);
+
   const [studioHandoff, setStudioHandoff] = useState<{ run: RunRecord | null; events: RunEvent[] }>({
     run: null,
     events: [],
@@ -105,22 +138,24 @@ export function App() {
     async (tab: NavTab) => {
       if (!session) return;
       const needsTx = (tab === 'overview' || tab === 'transactions') && transactions === null;
+      const needsProd = tab === 'products' && products === null;
       const needsTickets = (tab === 'overview' || tab === 'tickets') && tickets === null;
       const needsRuns = (tab === 'overview' || tab === 'history') && runs === null;
-      if (!needsTx && !needsTickets && !needsRuns) return;
+      if (!needsTx && !needsProd && !needsTickets && !needsRuns) return;
 
       setTabLoading(true);
       try {
         await Promise.all([
           needsTx ? api.listTransactions(undefined, { limit: 50 }).then((r) => setTransactions(r.items)) : Promise.resolve(),
-          needsTickets ? api.listTickets(undefined, 50).then((r) => setTickets(r.items)) : Promise.resolve(),
+          needsProd ? api.listProducts(undefined, { limit: 50 }).then((r) => setProducts(r.items)) : Promise.resolve(),
+          needsTickets ? api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)) : Promise.resolve(),
           needsRuns ? api.listRuns(undefined, 20).then((r) => setRuns(r.items)) : Promise.resolve(),
         ]);
       } finally {
         setTabLoading(false);
       }
     },
-    [session, transactions, tickets, runs],
+    [session, transactions, products, tickets, runs],
   );
 
   useEffect(() => {
@@ -129,14 +164,13 @@ export function App() {
     }
   }, [session, pathname, activeTab, ensureTabData]);
 
-  // Refresh history only when a run finishes if history was previously loaded
   const refreshAfterWrite = useCallback(async () => {
     const tasks: Promise<void>[] = [];
     if (transactions !== null) {
       tasks.push(api.listTransactions(undefined, { limit: 50 }).then((r) => setTransactions(r.items)));
     }
     if (tickets !== null) {
-      tasks.push(api.listTickets(undefined, 50).then((r) => setTickets(r.items)));
+      tasks.push(api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)));
     }
     if (runs !== null) {
       tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
@@ -144,10 +178,33 @@ export function App() {
     await Promise.all(tasks);
   }, [transactions, tickets, runs]);
 
-  function handleSelectTransaction(tx: Transaction | null, openDetail: boolean) {
+  const handleSelectTransaction = useCallback((tx: Transaction | null, openDetail: boolean) => {
     setSelectedTransaction(tx);
     setDetailOpen(openDetail);
-  }
+  }, []);
+
+  const dispatchHandlers: UiDispatchHandlers = useMemo(
+    () => ({
+      navigate,
+      setSelectedTransaction: handleSelectTransaction,
+      setTransactionFilters,
+      setProductFilters: (next) => setProductFilters((prev) => ({ ...prev, ...next })),
+      setSelectedProductIds: (ids, openComp) => {
+        setSelectedProductIds(ids);
+        setComparisonOpen(openComp);
+      },
+      setReportState: (rep, from, to) => {
+        if (rep) setReport(rep);
+        if (from) setReportDateFrom(from);
+        if (to) setReportDateTo(to);
+      },
+      setTicketFilterStatus: (status, highlightIds) => {
+        setTicketFilterStatus(status);
+        setHighlightedTicketIds(highlightIds);
+      },
+    }),
+    [navigate, handleSelectTransaction],
+  );
 
   function handleAuthenticated() {
     void restoreSession().then(() => {
@@ -159,10 +216,14 @@ export function App() {
     clearStoredSession();
     setSession(null);
     setTransactions(null);
+    setProducts(null);
     setTickets(null);
     setRuns(null);
     setSelectedTransaction(null);
     setDetailOpen(false);
+    setSelectedProductIds([]);
+    setComparisonOpen(false);
+    setReport(null);
     setStudioHandoff({ run: null, events: [] });
     navigate('/');
   }
@@ -203,6 +264,7 @@ export function App() {
   }
 
   const txList = transactions ?? [];
+  const prodList = products ?? [];
   const tkList = tickets ?? [];
   const runList = runs ?? [];
   const failedTxs = txList.filter((t) => t.status === 'failed');
@@ -258,8 +320,9 @@ export function App() {
           detailOpen={detailOpen}
           transactionsLoaded={transactions !== null}
           selectedProductIds={selectedProductIds}
-          onNavigate={navigate}
-          onSelectTransaction={handleSelectTransaction}
+          reportDateFrom={reportDateFrom}
+          reportDateTo={reportDateTo}
+          dispatchHandlers={dispatchHandlers}
           onWorkflowStarted={() => {
             if (runs !== null) {
               void api.listRuns(undefined, 20).then((r) => setRuns(r.items));
@@ -280,16 +343,19 @@ export function App() {
                 </div>
                 <div className="action-bar" style={{ marginTop: 0 }}>
                   <button type="button" className="btn-primary" onClick={() => navigate('/app/intent')}>
-                    Open Intent Studio ↗
+                    Intent Studio ↗
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={() => navigate('/app/products')}>
+                    Products
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => navigate('/app/transactions')}>
-                    Transactions ({failedTxs.length} failed)
+                    Payments ({failedTxs.length} failed)
                   </button>
                 </div>
               </div>
               <p className="muted-copy">
-                Use the intent bar above from any page to navigate directly to a payment, or manage
-                transactions and tickets manually below.
+                Use the global intent bar above from any page to navigate across Products, Payments,
+                Support, and Reports — or browse each service manually.
               </p>
             </section>
 
@@ -327,10 +393,23 @@ export function App() {
             currentRoute={pathname}
             initialRun={studioHandoff.run}
             initialEvents={studioHandoff.events}
-            onNavigate={navigate}
-            onSelectTransaction={handleSelectTransaction}
+            dispatchHandlers={dispatchHandlers}
             onClearContextTx={() => handleSelectTransaction(null, false)}
             onWriteCompleted={refreshAfterWrite}
+          />
+        )}
+
+        {activeTab === 'products' && (
+          <ProductsView
+            products={prodList}
+            filters={productFilters}
+            selectedProductIds={selectedProductIds}
+            comparisonOpen={comparisonOpen}
+            onFiltersChange={setProductFilters}
+            onSelectedProductIdsChange={(ids, openComp) => {
+              setSelectedProductIds(ids);
+              setComparisonOpen(openComp);
+            }}
           />
         )}
 
@@ -348,7 +427,29 @@ export function App() {
           />
         )}
 
-        {activeTab === 'tickets' && <TicketsView tickets={tkList} />}
+        {activeTab === 'tickets' && (
+          <TicketsView
+            role={session.role}
+            tickets={tkList}
+            statusFilter={ticketFilterStatus}
+            highlightedTicketIds={highlightedTicketIds}
+            onFilterChange={setTicketFilterStatus}
+            onTicketUpdated={refreshAfterWrite}
+          />
+        )}
+
+        {activeTab === 'reports' && (
+          <ReportsView
+            report={report}
+            dateFrom={reportDateFrom}
+            dateTo={reportDateTo}
+            onReportUpdated={(rep, from, to) => {
+              setReport(rep);
+              setReportDateFrom(from);
+              setReportDateTo(to);
+            }}
+          />
+        )}
 
         {activeTab === 'history' && (
           <HistoryView runs={runList} actorDisplayName={session.name || session.email} />

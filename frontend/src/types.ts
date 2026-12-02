@@ -1,6 +1,6 @@
 export type Role = 'admin' | 'operator' | 'viewer';
 
-export type NavTab = 'overview' | 'intent' | 'transactions' | 'tickets' | 'history';
+export type NavTab = 'overview' | 'intent' | 'products' | 'transactions' | 'tickets' | 'reports' | 'history';
 
 export interface DemoUser {
   id: string;
@@ -61,10 +61,35 @@ export interface Product {
   category: string;
   monthly_price_minor: number;
   currency: string;
+  availability: 'in_stock' | 'limited' | 'preorder';
+  stock_quantity: number;
+  description: string;
+  specs: Record<string, unknown>;
   settlement_sla_hours: number;
   transaction_fee_bps: number;
   supported_rails: string;
   fraud_shield_included: boolean;
+}
+
+export interface MonthlyReport {
+  date_from: string;
+  date_to: string;
+  period_label: string;
+  total_transactions: number;
+  total_amount_minor: number;
+  succeeded_amount_minor: number;
+  failed_amount_minor: number;
+  currency: string;
+  status_breakdown: Record<string, number>;
+  failure_codes: Record<string, number>;
+  csv_path?: string;
+}
+
+export interface ProductFilters {
+  category: string;
+  maxPriceInr: string;
+  sortBy: 'price_asc' | 'price_desc' | 'name';
+  search: string;
 }
 
 export interface IntentContext {
@@ -73,6 +98,8 @@ export interface IntentContext {
   transaction_reference?: string | null;
   loaded_transactions?: boolean;
   product_ids?: string[];
+  report_date_from?: string;
+  report_date_to?: string;
 }
 
 export interface StructuredIntent {
@@ -104,17 +131,20 @@ export type ActionCategory = 'ui' | 'data' | 'business';
 
 export type UiActionType =
   | 'NAVIGATE_TO_SERVICE'
+  | 'SET_TRANSACTION_FILTERS'
   | 'SELECT_TRANSACTION'
-  | 'OPEN_TRANSACTION_DETAIL';
+  | 'OPEN_TRANSACTION_DETAIL'
+  | 'SET_PRODUCT_FILTERS'
+  | 'SELECT_PRODUCTS'
+  | 'OPEN_COMPARISON'
+  | 'SET_REPORT_DATE_RANGE'
+  | 'OPEN_REPORT'
+  | 'OPEN_SUPPORT'
+  | 'SELECT_TICKETS';
 
 export interface UiActionCommand {
   type: UiActionType;
-  params: {
-    service?: string;
-    route?: string;
-    transaction_id?: string;
-    reference?: string;
-  };
+  params: Record<string, unknown>;
 }
 
 export interface TransactionFilters {

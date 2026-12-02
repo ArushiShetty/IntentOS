@@ -1,12 +1,13 @@
-"""IntentOS FastAPI application with timing instrumentation and pooled Supabase access."""
+"""IntentOS FastAPI application with universal 4-service routes and timing instrumentation."""
 from __future__ import annotations
 
 import csv
 import io
 import os
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
@@ -23,7 +24,12 @@ from app.auth import (
     require_write_role,
 )
 from app.executor import acknowledge_ui_actions, execute_run
-from app.intent import IntentContextInput, StructuredIntent, interpret_intent
+from app.intent import (
+    IntentContextInput,
+    StructuredIntent,
+    interpret_intent,
+    previous_calendar_month_bounds,
+)
 from app.registry import build_workflow_plan, compute_plan_hash
 from app.repository import DuplicateTicketError, Repository
 from app.supabase_repo import SupabaseRepository, is_supabase_configured
@@ -55,6 +61,10 @@ class DevLoginRequest(BaseModel):
 class CreateTicketRequest(BaseModel):
     transaction_id: str
     summary: str = Field(min_length=3, max_length=280)
+
+
+class UpdateTicketStatusRequest(BaseModel):
+    status: Literal['open', 'resolved']
 
 
 class InterpretRequest(BaseModel):
@@ -92,13 +102,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
         repo = Repository(db_path=db_path)
         db_backend = 'sqlite_dev'
 
-    app = FastAPI(title='IntentOS', version='0.4.0')
+    app = FastAPI(title='IntentOS', version='0.5.0')
     app.state.repo = repo
     app.state.db_backend = db_backend
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_parse_origins(os.getenv('FRONTEND_ORIGIN')),
-        allow_methods=['GET', 'POST', 'OPTIONS'],
+        allow_methods=['GET', 'POST', 'PATCH', 'OPTIONS'],
         allow_headers=['Authorization', 'Content-Type', 'X-Workspace-Id'],
         expose_headers=['X-IntentOS-Timing-Ms'],
     )
@@ -128,7 +138,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
             production_mode=is_production_mode(),
         )
 
-    # --- Auth endpoints ---
+    # --- Auth ---
 
     @app.get('/auth/demo-users')
     def list_demo_users() -> dict[str, Any]:
@@ -163,7 +173,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
             'auth_mode': actor.auth_mode,
         }
 
-    # --- Manual Operations Endpoints ---
+    # --- Payments ---
 
     @app.get('/transactions')
     def list_transactions(
@@ -195,13 +205,17 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Transaction not found in authorized workspace.')
         return item
 
+    # --- Support ---
+
     @app.get('/tickets')
     def list_tickets(
+        status_filter: str | None = Query(default=None, alias='status'),
+        search: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
-        items = repo.list_tickets(actor.workspace_id, limit=limit, offset=offset)
+        items = repo.list_tickets(actor.workspace_id, status=status_filter, search=search, limit=limit, offset=offset)
         return {'workspace_id': actor.workspace_id, 'items': items, 'limit': limit, 'offset': offset}
 
     @app.post('/tickets', status_code=status.HTTP_201_CREATED)
@@ -225,18 +239,99 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail='Ticket verification read-back failed.')
         return {'ticket': verified, 'verified': True}
 
+    @app.patch('/tickets/{ticket_id}')
+    def update_ticket(
+        ticket_id: str,
+        body: UpdateTicketStatusRequest,
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        require_write_role(actor)
+        updated = repo.update_ticket_status(actor.workspace_id, ticket_id, body.status)
+        if not updated:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Ticket not found in workspace.')
+        return {'ticket': updated, 'verified': True}
+
+    # --- Products ---
+
     @app.get('/products')
-    def list_products(actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
-        items = repo.list_products(actor.workspace_id)
-        return {'workspace_id': actor.workspace_id, 'items': items}
+    def list_products(
+        category: str | None = Query(default=None),
+        max_price_minor: int | None = Query(default=None, ge=0),
+        availability: str | None = Query(default=None),
+        search: str | None = Query(default=None),
+        sort_by: str = Query(default='price_asc'),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        items = repo.list_products(
+            actor.workspace_id,
+            category=category,
+            max_price_minor=max_price_minor,
+            availability=availability,
+            search=search,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+        return {'workspace_id': actor.workspace_id, 'items': items, 'limit': limit, 'offset': offset}
+
+    @app.get('/products/{product_id}')
+    def get_product(product_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
+        item = repo.get_product(actor.workspace_id, product_id)
+        if not item:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Product not found in authorized workspace.')
+        return item
+
+    # --- Reports ---
+
+    def _resolve_report_bounds(
+        from_iso: str | None,
+        to_iso: str | None,
+        days: int | None,
+    ) -> tuple[str, str, str]:
+        if from_iso and to_iso:
+            return from_iso, to_iso, f'{from_iso[:10]} to {to_iso[:10]}'
+        if days is not None:
+            end_dt = datetime.now(timezone.utc)
+            start_dt = end_dt - timedelta(days=days)
+            return start_dt.isoformat(), end_dt.isoformat(), f'Last {days} days'
+        return previous_calendar_month_bounds()
+
+    @app.get('/reports/monthly')
+    def get_monthly_report(
+        from_iso: str | None = Query(default=None, alias='from'),
+        to_iso: str | None = Query(default=None, alias='to'),
+        days: int | None = Query(default=None, ge=1, le=365),
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        date_from, date_to, period_label = _resolve_report_bounds(from_iso, to_iso, days)
+        txs = repo.list_transactions(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200)
+        status_counts = Counter(tx['status'] for tx in txs)
+        failure_counts = Counter(tx['failure_code'] for tx in txs if tx['status'] == 'failed' and tx.get('failure_code'))
+        return {
+            'date_from': date_from,
+            'date_to': date_to,
+            'period_label': period_label,
+            'total_transactions': len(txs),
+            'total_amount_minor': sum(tx['amount_minor'] for tx in txs),
+            'succeeded_amount_minor': sum(tx['amount_minor'] for tx in txs if tx['status'] == 'succeeded'),
+            'failed_amount_minor': sum(tx['amount_minor'] for tx in txs if tx['status'] == 'failed'),
+            'currency': 'INR',
+            'status_breakdown': dict(status_counts),
+            'failure_codes': dict(failure_counts),
+            'csv_path': f'/reports/monthly.csv?from={date_from}&to={date_to}',
+        }
 
     @app.get('/reports/monthly.csv')
     def download_monthly_csv(
-        days: int = Query(default=30, ge=1, le=365),
+        from_iso: str | None = Query(default=None, alias='from'),
+        to_iso: str | None = Query(default=None, alias='to'),
+        days: int | None = Query(default=None, ge=1, le=365),
         actor: ActorContext = Depends(get_actor),
     ) -> StreamingResponse:
-        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        txs = repo.list_transactions(actor.workspace_id, from_iso=from_iso, limit=200)
+        date_from, date_to, _ = _resolve_report_bounds(from_iso, to_iso, days)
+        txs = repo.list_transactions(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200)
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(['reference', 'customer_label', 'amount_minor', 'currency', 'status', 'failure_code', 'ticket_status', 'created_at'])
@@ -255,10 +350,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return StreamingResponse(
             iter([buf.getvalue()]),
             media_type='text/csv',
-            headers={'Content-Disposition': f'attachment; filename="intentos-report-{days}d.csv"'},
+            headers={'Content-Disposition': f'attachment; filename="intentos-report-{date_from[:10]}.csv"'},
         )
 
-    # --- Intent, Planning & Execution Endpoints ---
+    # --- Intent, Planning & Execution ---
 
     @app.post('/intents/interpret')
     def interpret(body: InterpretRequest, actor: ActorContext = Depends(get_actor)) -> StructuredIntent:
@@ -313,7 +408,6 @@ def create_app(db_path: str | None = None) -> FastAPI:
             },
         )
 
-        # Automatic execution for safe read-only workflows
         if body.auto_execute_readonly and run_status == 'planned' and not plan_payload['requires_approval']:
             return execute_run(
                 run_id=run['id'],

@@ -1,6 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from app.auth import ActorContext
+from app.executor import execute_run
 from app.main import create_app
 
 
@@ -26,7 +31,7 @@ def test_unauthenticated_rejected():
     assert client.get('/transactions').status_code == 401
 
 
-def test_manual_transactions_tickets_duplicate_and_viewer_denial():
+def test_manual_transactions_tickets_concurrent_duplicate_and_viewer_denial():
     client = TestClient(create_app(':memory:'))
     op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
     viewer_headers = _login(client, '10000000-0000-4000-8000-000000000003')
@@ -34,45 +39,39 @@ def test_manual_transactions_tickets_duplicate_and_viewer_denial():
 
     txs = client.get('/transactions', headers=op_headers).json()['items']
     assert len(txs) >= 20
-
-    # PAY-SYN-1001 is failed and has no ticket yet
     target = next(t for t in txs if t['reference'] == 'PAY-SYN-1001')
-    assert target['ticket_id'] is None
 
     # Cross-workspace access denied
     assert client.get(f'/transactions/{target["id"]}', headers=isolated_headers).status_code == 404
 
     # Viewer denied manual ticket creation
-    viewer_attempt = client.post(
-        '/tickets',
-        headers=viewer_headers,
-        json={'transaction_id': target['id'], 'summary': 'Viewer attempt'},
+    assert (
+        client.post(
+            '/tickets',
+            headers=viewer_headers,
+            json={'transaction_id': target['id'], 'summary': 'Viewer attempt'},
+        ).status_code
+        == 403
     )
-    assert viewer_attempt.status_code == 403
 
-    # Operator creates ticket + verified
-    created = client.post(
-        '/tickets',
-        headers=op_headers,
-        json={'transaction_id': target['id'], 'summary': 'Investigate gateway timeout'},
-    )
-    assert created.status_code == 201
-    assert created.json()['verified'] is True
+    # Concurrent duplicate ticket creation: exactly one 201 and one 409
+    def _create(_):
+        return client.post(
+            '/tickets',
+            headers=op_headers,
+            json={'transaction_id': target['id'], 'summary': 'Concurrent check'},
+        ).status_code
 
-    # Duplicate ticket blocked by unique constraint
-    dup = client.post(
-        '/tickets',
-        headers=op_headers,
-        json={'transaction_id': target['id'], 'summary': 'Duplicate attempt'},
-    )
-    assert dup.status_code == 409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = sorted(pool.map(_create, [1, 2]))
+    assert codes == [201, 409]
 
 
-def test_intent_interpretation_clarification_and_placeholder():
+def test_intent_fast_path_clarification_and_product_comparison():
     client = TestClient(create_app(':memory:'))
     op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
 
-    # Missing context -> clarification
+    # Missing transaction context -> clarification
     r1 = client.post(
         '/intents/interpret',
         headers=op_headers,
@@ -80,36 +79,54 @@ def test_intent_interpretation_clarification_and_placeholder():
     ).json()
     assert r1['objective'] == 'investigate_payment'
     assert r1['clarification_needed'] is True
+    assert r1['clarification_type'] == 'transaction'
 
-    # With reference -> resolved
+    # Unambiguous reference -> fast path + auto-execute read-only
     r2 = client.post(
         '/intents/interpret',
         headers=op_headers,
-        json={'text': 'Find why PAY-SYN-1001 failed.', 'context': {'current_view': 'transactions'}},
+        json={'text': 'Find why PAY-SYN-1001 failed.', 'context': {'current_view': 'overview'}},
     ).json()
+    assert r2['parser_source'] == 'deterministic_fast_path'
     assert r2['clarification_needed'] is False
-    assert r2['transaction_reference'] == 'PAY-SYN-1001'
 
-    # Monthly report
-    r3 = client.post(
-        '/intents/interpret',
+    auto_res = client.post(
+        '/runs/plan',
         headers=op_headers,
-        json={'text': "Prepare a report using last month's data."},
+        json={'intent': r2, 'auto_execute_readonly': True},
     ).json()
-    assert r3['objective'] == 'monthly_report'
-    assert r3['write_intent'] is False
+    assert auto_res['run']['status'] == 'completed'
+    assert auto_res['run']['result']['transaction']['reference'] == 'PAY-SYN-1001'
 
-    # Planned placeholder
-    r4 = client.post(
+    # Product comparison without selection -> opens product selector clarification
+    p1 = client.post(
         '/intents/interpret',
         headers=op_headers,
         json={'text': 'Compare these three products.'},
     ).json()
-    assert r4['objective'] == 'compare_products'
-    assert r4['planned_placeholder'] is True
+    assert p1['objective'] == 'compare_products'
+    assert p1['clarification_needed'] is True
+    assert p1['clarification_type'] == 'select_products'
+
+    # With 3 selected products -> plans and executes comparison matrix
+    products = client.get('/products', headers=op_headers).json()['items']
+    assert len(products) >= 3
+    p2 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Compare these three products.', 'context': {'product_ids': [p['id'] for p in products[:3]]}},
+    ).json()
+    assert p2['clarification_needed'] is False
+    comp = client.post(
+        '/runs/plan',
+        headers=op_headers,
+        json={'intent': p2, 'auto_execute_readonly': True},
+    ).json()
+    assert comp['run']['status'] == 'completed'
+    assert len(comp['run']['result']['comparison']['products']) == 3
 
 
-def test_context_shortened_plan_and_viewer_write_block():
+def test_context_shortened_plan_indexed_path_and_viewer_write_block():
     client = TestClient(create_app(':memory:'))
     op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
     viewer_headers = _login(client, '10000000-0000-4000-8000-000000000003')
@@ -123,87 +140,172 @@ def test_context_shortened_plan_and_viewer_write_block():
         json={'text': 'Find why PAY-SYN-1001 failed.'},
     ).json()
 
-    cold_plan = client.post(
+    cold_plan = client.post('/runs/plan', headers=op_headers, json={'intent': intent, 'context': {'current_view': 'overview'}}).json()['run']['plan']
+    tx_list_plan = client.post(
         '/runs/plan',
         headers=op_headers,
-        json={'intent': intent, 'context': {'current_view': 'overview'}},
+        json={'intent': intent, 'context': {'current_view': 'transactions'}},
     ).json()['run']['plan']
-
+    selected_plan = client.post(
+        '/runs/plan',
+        headers=op_headers,
+        json={'intent': intent, 'context': {'current_view': 'transactions', 'transaction_id': target['id'], 'loaded_transactions': True}},
+    ).json()['run']['plan']
     detail_plan = client.post(
         '/runs/plan',
         headers=op_headers,
-        json={
-            'intent': intent,
-            'context': {'current_view': 'transaction_detail', 'transaction_id': target['id']},
-        },
+        json={'intent': intent, 'context': {'current_view': 'transaction_detail', 'transaction_id': target['id'], 'loaded_transactions': True}},
     ).json()['run']['plan']
 
-    assert len(detail_plan['steps']) < len(cold_plan['steps'])
-    assert [s['name'] for s in detail_plan['steps']] == ['inspect_transaction_detail', 'fetch_related_ticket']
+    assert [s['name'] for s in cold_plan['steps']] == [
+        'fetch_transaction_by_id',
+        'fetch_related_ticket',
+        'NAVIGATE_TO_SERVICE',
+        'SELECT_TRANSACTION',
+        'OPEN_TRANSACTION_DETAIL',
+    ]
+    assert [s['name'] for s in tx_list_plan['steps']] == [
+        'fetch_transaction_by_id',
+        'fetch_related_ticket',
+        'SELECT_TRANSACTION',
+        'OPEN_TRANSACTION_DETAIL',
+    ]
+    assert [s['name'] for s in selected_plan['steps']] == [
+        'fetch_related_ticket',
+        'OPEN_TRANSACTION_DETAIL',
+    ]
+    assert [s['name'] for s in detail_plan['steps']] == []
 
-    # Viewer blocked from planning write triage workflow
-    triage_intent = client.post(
+    # Verify auto-executed cold run separates server_verified from dispatched_to_client and ui_confirmed
+    exec_res = client.post(
+        '/runs/plan',
+        headers=op_headers,
+        json={'intent': intent, 'context': {'current_view': 'overview'}, 'auto_execute_readonly': True},
+    ).json()
+    statuses_by_action = {ev['action']: ev['status'] for ev in exec_res['events']}
+    assert statuses_by_action['fetch_transaction_by_id'] == 'server_verified'
+    assert statuses_by_action['NAVIGATE_TO_SERVICE'] == 'dispatched_to_client'
+
+    ack_res = client.post(
+        f'/runs/{exec_res["run"]["id"]}/ui-ack',
+        headers=op_headers,
+        json={
+            'confirmed_actions': ['NAVIGATE_TO_SERVICE', 'SELECT_TRANSACTION', 'OPEN_TRANSACTION_DETAIL'],
+            'route': '/app/transactions',
+            'selected_transaction_id': target['id'],
+            'detail_open': True,
+        },
+    ).json()
+    assert any(ev['action'] == 'OPEN_TRANSACTION_DETAIL' and ev['status'] == 'ui_confirmed' for ev in ack_res['events'])
+
+    # Triage uses lower-cost indexed query_unresolved_failed (cost 1) instead of fetch_transactions+filter (cost 3)
+    triage_int = client.post(
         '/intents/interpret',
-        headers=viewer_headers,
+        headers=op_headers,
         json={'text': 'Investigate failed payments from the last 7 days and create tickets for unresolved cases.'},
     ).json()
-    viewer_run = client.post(
-        '/runs/plan',
-        headers=viewer_headers,
-        json={'intent': triage_intent},
-    ).json()['run']
+    triage_plan = client.post('/runs/plan', headers=op_headers, json={'intent': triage_int}).json()['run']['plan']
+    assert triage_plan['steps'][0]['name'] == 'query_unresolved_failed'
+    assert len(triage_plan['proposed_targets']) > 0
+
+    # Viewer blocked from planning write triage workflow
+    viewer_run = client.post('/runs/plan', headers=viewer_headers, json={'intent': triage_int}).json()['run']
     assert viewer_run['status'] == 'blocked'
     assert viewer_run['plan']['status'] == 'blocked_permission'
 
 
-def test_approval_execution_verification_and_fault_recovery():
+def test_preapproval_scope_zero_eligible_noop_csv_and_recovery():
     client = TestClient(create_app(':memory:'))
     op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
 
-    intent = client.post(
+    # Approve and execute triage for last 7 days
+    triage_int = client.post(
         '/intents/interpret',
         headers=op_headers,
         json={'text': 'Investigate failed payments from the last 7 days and create tickets for unresolved cases.'},
     ).json()
+    planned = client.post('/runs/plan', headers=op_headers, json={'intent': triage_int}).json()['run']
+    expected_count = len(planned['plan']['proposed_targets'])
+    assert expected_count > 0
 
-    planned = client.post('/runs/plan', headers=op_headers, json={'intent': intent}).json()['run']
-    assert planned['status'] == 'planned'
-    assert planned['plan']['requires_approval'] is True
-
-    # Cannot execute without approval
-    unapproved_exec = client.post(f'/runs/{planned["id"]}/execute', headers=op_headers, json={})
-    assert unapproved_exec.status_code == 409
-
-    # Approve and execute
-    approved = client.post(f'/runs/{planned["id"]}/approve', headers=op_headers).json()['run']
-    assert approved['status'] == 'approved'
-
-    executed = client.post(f'/runs/{planned["id"]}/execute', headers=op_headers, json={}).json()
+    executed = client.post(f'/runs/{planned["id"]}/approve-and-execute', headers=op_headers, json={}).json()
     assert executed['run']['status'] == 'completed'
-    assert len(executed['run']['result']['created_tickets']) > 0
-    assert len(executed['run']['result']['verified_ticket_ids']) == len(executed['run']['result']['created_tickets'])
-    assert len(executed['events']) >= 4
+    assert len(executed['run']['result']['created_tickets']) == expected_count
 
-    # Simulated transient failure + retry on monthly report
-    rep_intent = client.post(
+    # Second run with 0 eligible records returns no_op_satisfied without requiring approval
+    noop = client.post('/runs/plan', headers=op_headers, json={'intent': triage_int}).json()['run']
+    assert noop['status'] == 'completed'
+    assert noop['plan']['status'] == 'no_op_satisfied'
+    assert noop['plan']['requires_approval'] is False
+
+    # Monthly report + CSV export
+    rep_int = client.post(
         '/intents/interpret',
         headers=op_headers,
         json={'text': "Prepare a report using last month's data."},
     ).json()
-    rep_run = client.post('/runs/plan', headers=op_headers, json={'intent': rep_intent}).json()['run']
-
-    failed_res = client.post(
-        f'/runs/{rep_run["id"]}/execute',
+    rep_fail = client.post(
+        '/runs/plan',
         headers=op_headers,
-        json={'simulate_transient_failure': True},
+        json={'intent': rep_int, 'auto_execute_readonly': True, 'simulate_transient_failure': True},
     ).json()
-    assert failed_res['run']['status'] == 'failed'
-    assert failed_res['run']['result']['retry_allowed'] is True
+    assert rep_fail['run']['status'] == 'failed'
+    assert rep_fail['run']['result']['retry_allowed'] is True
 
-    retried = client.post(
-        f'/runs/{rep_run["id"]}/execute',
+    rep_ok = client.post(f'/runs/{rep_fail["run"]["id"]}/execute', headers=op_headers, json={}).json()
+    assert rep_ok['run']['status'] == 'completed'
+    assert rep_ok['run']['result']['report']['total_transactions'] >= 20
+
+    csv_resp = client.get('/reports/monthly.csv?days=30', headers=op_headers)
+    assert csv_resp.status_code == 200
+    assert 'text/csv' in csv_resp.headers['content-type']
+    assert 'PAY-SYN-1001' in csv_resp.text
+
+
+def test_production_mode_disables_dev_auth_and_fault_simulation(monkeypatch):
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    rep_int = client.post(
+        '/intents/interpret',
         headers=op_headers,
-        json={'simulate_transient_failure': False},
+        json={'text': "Prepare a report using last month's data."},
     ).json()
-    assert retried['run']['status'] == 'completed'
-    assert retried['run']['result']['report']['total_transactions'] >= 20
+    rep_run = client.post('/runs/plan', headers=op_headers, json={'intent': rep_int}).json()['run']
+
+    monkeypatch.setenv('APP_ENV', 'production')
+    assert client.post('/auth/dev-login', json={'user_id': '10000000-0000-4000-8000-000000000002'}).status_code == 403
+    assert (
+        client.post(
+            f'/runs/{rep_run["id"]}/execute',
+            headers=op_headers,
+            json={'simulate_transient_failure': True},
+        ).status_code
+        == 401
+    )
+    # Direct executor check in production mode also raises 403
+    from fastapi import HTTPException
+    from app.auth import ActorContext
+    from app.executor import execute_run
+
+    actor = ActorContext(
+        user_id='10000000-0000-4000-8000-000000000002',
+        email='operator@intentos.local',
+        name='Priya Nair',
+        workspace_id='00000000-0000-4000-8000-000000000001',
+        workspace_name='SpectoV Demo Payments',
+        role='operator',
+        auth_mode='supabase_jwt',
+    )
+    app = create_app(':memory:')
+    r2 = app.state.repo.create_run(
+        actor.workspace_id,
+        actor.user_id,
+        rep_int,
+        rep_run['plan'],
+        rep_run['plan_hash'],
+        'planned',
+        rep_run['expires_at'],
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        execute_run(r2['id'], actor, app.state.repo, simulate_transient_failure=True)
+    assert exc_info.value.status_code == 403

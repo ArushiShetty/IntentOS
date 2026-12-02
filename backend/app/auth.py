@@ -1,4 +1,4 @@
-"""Authentication, signed dev-session tokens, and workspace membership checks."""
+"""Authentication, local JWKS JWT verification, and workspace membership checks."""
 from __future__ import annotations
 
 import base64
@@ -11,9 +11,16 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import jwt
 from fastapi import Header, HTTPException, status
 
 DEV_AUTH_SECRET_DEFAULT = 'intentos-local-dev-secret-change-in-prod'
+
+_AUTH_CLIENT = httpx.Client(
+    timeout=5.0,
+    limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+)
+_JWKS_CLIENTS: dict[str, jwt.PyJWKClient] = {}
 
 
 @dataclass(frozen=True)
@@ -78,17 +85,59 @@ def _verify_dev_token(token: str) -> tuple[str, str | None]:
     return str(user_id), payload.get('workspace_id')
 
 
+def _get_jwks_client(supabase_url: str) -> jwt.PyJWKClient:
+    client = _JWKS_CLIENTS.get(supabase_url)
+    if client is None:
+        client = jwt.PyJWKClient(
+            f'{supabase_url}/auth/v1/.well-known/jwks.json',
+            cache_jwk_set=True,
+            lifespan=3600,
+            timeout=5,
+        )
+        _JWKS_CLIENTS[supabase_url] = client
+    return client
+
+
 def _verify_supabase_token(token: str) -> tuple[str, str, str]:
-    """Validate a Supabase Auth JWT via the project's /auth/v1/user endpoint."""
+    """Verify Supabase JWT locally via cached JWKS; fallback to pooled /auth/v1/user if needed."""
     supabase_url = (os.getenv('SUPABASE_URL') or '').strip().rstrip('/')
     anon_key = (os.getenv('SUPABASE_PUBLISHABLE_KEY') or '').strip()
     if not supabase_url or not anon_key:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail='Supabase auth not configured.')
+
     try:
-        resp = httpx.get(
+        header = jwt.get_unverified_header(token)
+        alg = str(header.get('alg') or 'ES256')
+        if alg in ('ES256', 'RS256', 'EdDSA'):
+            signing_key = _get_jwks_client(supabase_url).get_signing_key_from_jwt(token)
+            claims = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=[alg],
+                audience='authenticated',
+                issuer=f'{supabase_url}/auth/v1',
+            )
+            user_id = str(claims.get('sub') or '')
+            if not user_id:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Token missing subject.')
+            email = str(claims.get('email') or '')
+            meta = claims.get('user_metadata') or {}
+            name = str(meta.get('name') or email or user_id)
+            return user_id, email, name
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Session expired. Please sign in again.') from exc
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Invalid authentication token.') from exc
+    except HTTPException:
+        raise
+    except Exception:
+        # Fall back to pooled /auth/v1/user only if JWKS lookup itself failed
+        pass
+
+    try:
+        resp = _AUTH_CLIENT.get(
             f'{supabase_url}/auth/v1/user',
             headers={'Authorization': f'Bearer {token}', 'apikey': anon_key},
-            timeout=5.0,
         )
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail='Auth provider unreachable.') from exc
@@ -109,7 +158,7 @@ def authenticate_request(
     authorization: str | None = Header(default=None),
     x_workspace_id: str | None = Header(default=None),
 ) -> ActorContext:
-    """Verify bearer token and resolve workspace membership + role from DB."""
+    """Verify bearer token and resolve fresh workspace membership + role from DB."""
     if not authorization or not authorization.lower().startswith('bearer '):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Authentication required.')
     token = authorization.split(' ', 1)[1].strip()

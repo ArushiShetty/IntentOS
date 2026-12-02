@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -62,6 +63,7 @@ class Repository:
         if raw_path != ':memory:':
             Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
         self._memory_conn: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
         if raw_path == ':memory:':
             self._memory_conn = sqlite3.connect(':memory:', check_same_thread=False)
             self._memory_conn.row_factory = sqlite3.Row
@@ -155,6 +157,22 @@ class Repository:
                   status TEXT NOT NULL,
                   detail_json TEXT NOT NULL DEFAULT '{}',
                   created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS products (
+                  id TEXT PRIMARY KEY,
+                  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+                  sku TEXT NOT NULL,
+                  name TEXT NOT NULL,
+                  category TEXT NOT NULL,
+                  monthly_price_minor INTEGER NOT NULL CHECK (monthly_price_minor >= 0),
+                  currency TEXT NOT NULL DEFAULT 'INR',
+                  settlement_sla_hours INTEGER NOT NULL,
+                  transaction_fee_bps INTEGER NOT NULL,
+                  supported_rails TEXT NOT NULL,
+                  fraud_shield_included INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL,
+                  UNIQUE (workspace_id, sku)
                 );
                 """
             )
@@ -277,6 +295,36 @@ class Repository:
                     ),
                 )
 
+            products = [
+                ('PROD-SYN-01', 'Starter Checkout', 'Payment Gateway', 199900, 48, 195, 'UPI, Cards, NetBanking', 0),
+                ('PROD-SYN-02', 'Growth Orchestrator', 'Smart Routing', 499900, 24, 165, 'UPI, Cards, NetBanking, Wallets', 1),
+                ('PROD-SYN-03', 'Enterprise Vault', 'High-Volume Treasury', 1299900, 4, 130, 'UPI, Cards, RTGS, NEFT, International', 1),
+                ('PROD-SYN-04', 'Instant UPI Rail', 'Real-Time Settlement', 299900, 1, 95, 'UPI AutoPay, QR, Intent', 0),
+                ('PROD-SYN-05', 'Global Payouts Pro', 'Cross-Border Ops', 899900, 12, 175, 'SWIFT, SEPA, ACH, UPI', 1),
+            ]
+            for idx, (sku, name, cat, price, sla, bps, rails, shield) in enumerate(products, start=1):
+                conn.execute(
+                    """
+                    INSERT INTO products (
+                      id, workspace_id, sku, name, category, monthly_price_minor, currency,
+                      settlement_sla_hours, transaction_fee_bps, supported_rails, fraud_shield_included, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f'40000000-0000-4000-8000-{idx:012d}',
+                        DEMO_WORKSPACE_ID,
+                        sku,
+                        name,
+                        cat,
+                        price,
+                        sla,
+                        bps,
+                        rails,
+                        shield,
+                        _utc_iso(now - timedelta(days=idx)),
+                    ),
+                )
+
             conn.commit()
         finally:
             self._close(conn)
@@ -338,12 +386,18 @@ class Repository:
         from_iso: str | None = None,
         to_iso: str | None = None,
         search: str | None = None,
+        unresolved_only: bool = False,
+        limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             clauses = ['t.workspace_id = ?']
             params: list[Any] = [workspace_id]
-            if status and status != 'all':
+            if unresolved_only:
+                clauses.append("t.status = 'failed'")
+                clauses.append('tk.id IS NULL')
+            elif status and status != 'all':
                 clauses.append('t.status = ?')
                 params.append(status)
             if from_iso:
@@ -358,6 +412,7 @@ class Repository:
                 params.extend([term, term, term])
 
             where_sql = ' AND '.join(clauses)
+            params.extend([max(1, min(limit, 200)), max(0, offset)])
             rows = conn.execute(
                 f"""
                 SELECT
@@ -369,6 +424,7 @@ class Repository:
                   ON tk.workspace_id = t.workspace_id AND tk.transaction_id = t.id
                 WHERE {where_sql}
                 ORDER BY t.created_at DESC, t.reference ASC
+                LIMIT ? OFFSET ?
                 """,
                 params,
             ).fetchall()
@@ -419,7 +475,42 @@ class Repository:
 
     # --- Tickets ---
 
-    def list_tickets(self, workspace_id: str) -> list[dict[str, Any]]:
+    def list_products(self, workspace_id: str) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                'SELECT * FROM products WHERE workspace_id = ? ORDER BY monthly_price_minor ASC',
+                (workspace_id,),
+            ).fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                d['fraud_shield_included'] = bool(d['fraud_shield_included'])
+                result.append(d)
+            return result
+        finally:
+            self._close(conn)
+
+    def get_products_by_ids(self, workspace_id: str, product_ids: list[str]) -> list[dict[str, Any]]:
+        if not product_ids:
+            return []
+        conn = self._connect()
+        try:
+            placeholders = ','.join('?' for _ in product_ids)
+            rows = conn.execute(
+                f'SELECT * FROM products WHERE workspace_id = ? AND id IN ({placeholders})',
+                (workspace_id, *product_ids),
+            ).fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                d['fraud_shield_included'] = bool(d['fraud_shield_included'])
+                result.append(d)
+            return result
+        finally:
+            self._close(conn)
+
+    def list_tickets(self, workspace_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -487,27 +578,28 @@ class Repository:
         created_by: str,
         summary: str,
     ) -> dict[str, Any]:
-        conn = self._connect()
-        try:
-            ticket_id = str(uuid.uuid4())
-            now_iso = _utc_iso()
+        with self._lock:
+            conn = self._connect()
             try:
-                conn.execute(
-                    """
-                    INSERT INTO tickets (id, workspace_id, transaction_id, summary, status, created_by, created_at)
-                    VALUES (?, ?, ?, ?, 'open', ?, ?)
-                    """,
-                    (ticket_id, workspace_id, transaction_id, summary, created_by, now_iso),
-                )
-                conn.commit()
-            except sqlite3.IntegrityError as exc:
-                conn.rollback()
-                raise DuplicateTicketError('Ticket already exists for this transaction.') from exc
-            created = self.get_ticket(workspace_id, ticket_id)
-            assert created is not None
-            return created
-        finally:
-            self._close(conn)
+                ticket_id = str(uuid.uuid4())
+                now_iso = _utc_iso()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO tickets (id, workspace_id, transaction_id, summary, status, created_by, created_at)
+                        VALUES (?, ?, ?, ?, 'open', ?, ?)
+                        """,
+                        (ticket_id, workspace_id, transaction_id, summary, created_by, now_iso),
+                    )
+                    conn.commit()
+                except sqlite3.IntegrityError as exc:
+                    conn.rollback()
+                    raise DuplicateTicketError('Ticket already exists for this transaction.') from exc
+                created = self.get_ticket(workspace_id, ticket_id)
+                assert created is not None
+                return created
+            finally:
+                self._close(conn)
 
     # --- Runs & Run Events ---
 
@@ -568,7 +660,7 @@ class Repository:
         finally:
             self._close(conn)
 
-    def list_runs(self, workspace_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    def list_runs(self, workspace_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -578,9 +670,9 @@ class Repository:
                 JOIN users u ON u.id = r.actor_id
                 WHERE r.workspace_id = ?
                 ORDER BY r.created_at DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (workspace_id, limit),
+                (workspace_id, max(1, min(limit, 100)), max(0, offset)),
             ).fetchall()
             return [self._decode_run(dict(r)) for r in rows]
         finally:
@@ -665,7 +757,7 @@ class Repository:
         finally:
             self._close(conn)
 
-    def list_run_events(self, workspace_id: str, run_id: str) -> list[dict[str, Any]]:
+    def list_run_events(self, workspace_id: str, run_id: str, verify_ownership: bool = True) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             rows = conn.execute(

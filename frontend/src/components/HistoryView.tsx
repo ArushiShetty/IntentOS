@@ -4,11 +4,46 @@ import { api } from '../api';
 import type { RunEvent, RunRecord } from '../types';
 
 interface HistoryViewProps {
-  token: string;
   runs: RunRecord[];
+  actorDisplayName: string;
 }
 
-export function HistoryView({ token, runs }: HistoryViewProps) {
+const OBJECTIVE_TITLES: Record<string, string> = {
+  investigate_payment: 'Investigate Failed Payment',
+  triage_failed_payments: 'Triage Unresolved Failed Payments',
+  monthly_report: 'Monthly Operations Report',
+  compare_products: 'Compare Three Products',
+  unsupported: 'Unsupported Request',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  planned: 'Awaiting Approval',
+  approved: 'Approved',
+  running: 'Running',
+  completed: 'Verified & Complete',
+  failed: 'Needs Attention',
+  blocked: 'Blocked',
+  cancelled: 'Cancelled',
+  verified: 'Verified',
+  server_verified: 'Server Data Verified',
+  dispatched_to_client: 'Dispatched to UI',
+  ui_confirmed: 'UI State Confirmed',
+};
+
+function formatDetail(detail: Record<string, unknown>): string {
+  const entries = Object.entries(detail).filter(([, v]) => v !== null && v !== undefined);
+  if (entries.length === 0) return 'Completed';
+  return entries
+    .map(([k, v]) => {
+      const label = k.replace(/_/g, ' ');
+      if (Array.isArray(v)) return `${label}: ${v.length ? v.join(', ') : 'none'}`;
+      if (typeof v === 'object') return `${label}: ${JSON.stringify(v)}`;
+      return `${label}: ${String(v)}`;
+    })
+    .join(' · ');
+}
+
+export function HistoryView({ runs, actorDisplayName }: HistoryViewProps) {
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const [eventsByRun, setEventsByRun] = useState<Record<string, RunEvent[]>>({});
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -22,7 +57,7 @@ export function HistoryView({ token, runs }: HistoryViewProps) {
     if (!eventsByRun[runId]) {
       setLoadingId(runId);
       try {
-        const res = await api.getRun(token, runId);
+        const res = await api.getRun(undefined, runId);
         setEventsByRun((prev) => ({ ...prev, [runId]: res.events }));
       } finally {
         setLoadingId(null);
@@ -31,17 +66,17 @@ export function HistoryView({ token, runs }: HistoryViewProps) {
   }
 
   return (
-    <section className="panel">
+    <section className="panel compact-panel">
       <div className="panel-head">
         <div>
-          <p className="eyebrow">AUDIT LOG / EXECUTION HISTORY</p>
-          <h2>Persisted Workflow Runs</h2>
+          <p className="eyebrow">AUDIT LOG</p>
+          <h2>Workflow History</h2>
         </div>
-        <span className="badge neutral">{runs.length} runs persisted</span>
+        <span className="badge neutral">{runs.length} recent run(s)</span>
       </div>
 
       {runs.length === 0 ? (
-        <p className="muted-copy">No workflow runs recorded yet. Plan or execute a goal in Intent Studio.</p>
+        <p className="muted-copy">No workflow runs recorded yet. Submit a goal in Intent Studio.</p>
       ) : (
         <div className="run-history-list">
           {runs.map((run) => {
@@ -52,36 +87,35 @@ export function HistoryView({ token, runs }: HistoryViewProps) {
                 <div className="history-head">
                   <div>
                     <div className="history-title-row">
-                      <span className="mono">{run.id.slice(0, 8)}</span>
-                      <span className={`badge status-${run.status}`}>{run.status}</span>
-                      <span className="badge neutral">{run.intent.objective}</span>
+                      <strong>{OBJECTIVE_TITLES[run.intent.objective] || run.intent.objective}</strong>
+                      <span className={`badge status-${run.status}`}>
+                        {STATUS_LABELS[run.status] || run.status}
+                      </span>
                     </div>
                     <p className="history-prompt">“{run.intent.raw_text}”</p>
                     <p className="muted-sub">
-                      Actor: {run.actor_name || run.actor_email || run.actor_id} · Steps:{' '}
-                      {run.plan.steps.length} · Cost: {run.plan.total_cost}
+                      Initiated by {run.actor_name || run.actor_email || actorDisplayName} ·{' '}
+                      {run.plan.steps.length} step(s) · {new Date(run.created_at).toLocaleString()}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => toggleEvents(run.id)}
-                  >
-                    {isOpen ? 'Hide audit events' : 'View audit events'}
+                  <button type="button" className="btn-secondary" onClick={() => toggleEvents(run.id)}>
+                    {isOpen ? 'Hide timeline' : 'View timeline'}
                   </button>
                 </div>
 
                 {isOpen && (
                   <div className="events-box">
                     {loadingId === run.id ? (
-                      <p className="muted-copy">Loading events…</p>
+                      <p className="muted-copy">Loading timeline…</p>
                     ) : (
                       <ul className="event-timeline">
                         {events.map((ev) => (
                           <li key={ev.id}>
                             <span className="mono">{ev.action}</span>
-                            <span className={`badge status-${ev.status}`}>{ev.status}</span>
-                            <code className="event-json">{JSON.stringify(ev.detail)}</code>
+                            <span className={`badge status-${ev.status}`}>
+                              {STATUS_LABELS[ev.status] || ev.status}
+                            </span>
+                            <span className="muted-sub">{formatDetail(ev.detail)}</span>
                           </li>
                         ))}
                       </ul>

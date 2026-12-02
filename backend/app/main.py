@@ -1,17 +1,28 @@
-"""IntentOS FastAPI application — Phase 2/3/4 MVP API."""
+"""IntentOS FastAPI application with timing instrumentation and pooled Supabase access."""
 from __future__ import annotations
 
+import csv
+import io
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.auth import ActorContext, authenticate_request, is_dev_auth_enabled, issue_dev_token, require_write_role
-from app.executor import execute_run
+from app.auth import (
+    ActorContext,
+    authenticate_request,
+    is_dev_auth_enabled,
+    is_production_mode,
+    issue_dev_token,
+    require_write_role,
+)
+from app.executor import acknowledge_ui_actions, execute_run
 from app.intent import IntentContextInput, StructuredIntent, interpret_intent
 from app.registry import build_workflow_plan, compute_plan_hash
 from app.repository import DuplicateTicketError, Repository
@@ -23,7 +34,6 @@ DEFAULT_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:
 
 
 def _parse_origins(raw: str | None) -> list[str]:
-    """Parse comma-separated CORS origins with safe local defaults."""
     value = (raw or '').strip() or DEFAULT_ORIGINS
     return [origin.strip() for origin in value.split(',') if origin.strip()]
 
@@ -34,6 +44,7 @@ class HealthResponse(BaseModel):
     execution_enabled: bool
     auth_mode: str
     database_backend: str
+    production_mode: bool
 
 
 class DevLoginRequest(BaseModel):
@@ -54,11 +65,20 @@ class InterpretRequest(BaseModel):
 class PlanRunRequest(BaseModel):
     intent: StructuredIntent
     context: IntentContextInput = Field(default_factory=IntentContextInput)
+    auto_execute_readonly: bool = False
+    simulate_transient_failure: bool = False
 
 
 class ExecuteRunRequest(BaseModel):
     idempotency_key: str | None = None
     simulate_transient_failure: bool = False
+
+
+class UiAckRequest(BaseModel):
+    confirmed_actions: list[str]
+    route: str
+    selected_transaction_id: str | None = None
+    detail_open: bool = False
 
 
 def create_app(db_path: str | None = None) -> FastAPI:
@@ -72,7 +92,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         repo = Repository(db_path=db_path)
         db_backend = 'sqlite_dev'
 
-    app = FastAPI(title='IntentOS', version='0.3.0')
+    app = FastAPI(title='IntentOS', version='0.4.0')
     app.state.repo = repo
     app.state.db_backend = db_backend
     app.add_middleware(
@@ -80,7 +100,16 @@ def create_app(db_path: str | None = None) -> FastAPI:
         allow_origins=_parse_origins(os.getenv('FRONTEND_ORIGIN')),
         allow_methods=['GET', 'POST', 'OPTIONS'],
         allow_headers=['Authorization', 'Content-Type', 'X-Workspace-Id'],
+        expose_headers=['X-IntentOS-Timing-Ms'],
     )
+
+    @app.middleware('http')
+    async def timing_middleware(request: Request, call_next):
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        response.headers['X-IntentOS-Timing-Ms'] = str(elapsed_ms)
+        return response
 
     def get_actor(
         authorization: str | None = Header(default=None),
@@ -92,10 +121,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def health() -> HealthResponse:
         return HealthResponse(
             status='ok',
-            phase='live_integration',
+            phase='operational',
             execution_enabled=True,
             auth_mode='dev_fallback' if is_dev_auth_enabled() else 'supabase_jwt',
             database_backend=db_backend,
+            production_mode=is_production_mode(),
         )
 
     # --- Auth endpoints ---
@@ -109,7 +139,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.post('/auth/dev-login')
     def dev_login(body: DevLoginRequest) -> dict[str, Any]:
         if not is_dev_auth_enabled():
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail='Dev login disabled in Supabase mode.')
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail='Dev login disabled.')
         membership = repo.get_user_membership(body.user_id, body.workspace_id)
         if not membership:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Demo user or workspace not found.')
@@ -141,6 +171,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
         from_iso: str | None = Query(default=None, alias='from'),
         to_iso: str | None = Query(default=None, alias='to'),
         search: str | None = Query(default=None),
+        unresolved_only: bool = Query(default=False),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
         items = repo.list_transactions(
@@ -149,8 +182,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
             from_iso=from_iso,
             to_iso=to_iso,
             search=search,
+            unresolved_only=unresolved_only,
+            limit=limit,
+            offset=offset,
         )
-        return {'workspace_id': actor.workspace_id, 'items': items}
+        return {'workspace_id': actor.workspace_id, 'items': items, 'limit': limit, 'offset': offset}
 
     @app.get('/transactions/{transaction_id}')
     def get_transaction(transaction_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
@@ -160,9 +196,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return item
 
     @app.get('/tickets')
-    def list_tickets(actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
-        items = repo.list_tickets(actor.workspace_id)
-        return {'workspace_id': actor.workspace_id, 'items': items}
+    def list_tickets(
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        items = repo.list_tickets(actor.workspace_id, limit=limit, offset=offset)
+        return {'workspace_id': actor.workspace_id, 'items': items, 'limit': limit, 'offset': offset}
 
     @app.post('/tickets', status_code=status.HTTP_201_CREATED)
     def create_ticket(body: CreateTicketRequest, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
@@ -185,6 +225,39 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail='Ticket verification read-back failed.')
         return {'ticket': verified, 'verified': True}
 
+    @app.get('/products')
+    def list_products(actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
+        items = repo.list_products(actor.workspace_id)
+        return {'workspace_id': actor.workspace_id, 'items': items}
+
+    @app.get('/reports/monthly.csv')
+    def download_monthly_csv(
+        days: int = Query(default=30, ge=1, le=365),
+        actor: ActorContext = Depends(get_actor),
+    ) -> StreamingResponse:
+        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        txs = repo.list_transactions(actor.workspace_id, from_iso=from_iso, limit=200)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(['reference', 'customer_label', 'amount_minor', 'currency', 'status', 'failure_code', 'ticket_status', 'created_at'])
+        for tx in txs:
+            writer.writerow([
+                tx['reference'],
+                tx['customer_label'],
+                tx['amount_minor'],
+                tx['currency'],
+                tx['status'],
+                tx.get('failure_code') or '',
+                tx.get('ticket_status') or 'none',
+                tx['created_at'],
+            ])
+        buf.seek(0)
+        return StreamingResponse(
+            iter([buf.getvalue()]),
+            media_type='text/csv',
+            headers={'Content-Disposition': f'attachment; filename="intentos-report-{days}d.csv"'},
+        )
+
     # --- Intent, Planning & Execution Endpoints ---
 
     @app.post('/intents/interpret')
@@ -196,7 +269,14 @@ def create_app(db_path: str | None = None) -> FastAPI:
         plan_payload = build_workflow_plan(body.intent, body.context, actor.role, repo, actor.workspace_id)
         plan_hash = compute_plan_hash(plan_payload)
         expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
-        run_status = 'blocked' if plan_payload['status'] in ('blocked_permission', 'unsupported', 'clarification_required', 'no_path') else 'planned'
+
+        if plan_payload['status'] == 'no_op_satisfied':
+            run_status = 'completed'
+        elif plan_payload['status'] in ('blocked_permission', 'unsupported', 'clarification_required', 'no_path'):
+            run_status = 'blocked'
+        else:
+            run_status = 'planned'
+
         run = repo.create_run(
             workspace_id=actor.workspace_id,
             actor_id=actor.user_id,
@@ -206,7 +286,22 @@ def create_app(db_path: str | None = None) -> FastAPI:
             status=run_status,
             expires_at=expires_at,
         )
-        repo.add_run_event(
+        if plan_payload['status'] == 'no_op_satisfied':
+            run = repo.finish_run(
+                actor.workspace_id,
+                run['id'],
+                'completed',
+                {
+                    'objective': body.intent.objective,
+                    'unresolved_found': 0,
+                    'created_tickets': [],
+                    'verified_ticket_ids': [],
+                    'message': plan_payload['reason'],
+                    'excluded_summary': plan_payload.get('excluded_summary', {}),
+                },
+            )
+
+        ev = repo.add_run_event(
             run['id'],
             'plan',
             run_status,
@@ -217,7 +312,17 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 'requires_approval': plan_payload['requires_approval'],
             },
         )
-        return {'run': run, 'events': repo.list_run_events(actor.workspace_id, run['id'])}
+
+        # Automatic execution for safe read-only workflows
+        if body.auto_execute_readonly and run_status == 'planned' and not plan_payload['requires_approval']:
+            return execute_run(
+                run_id=run['id'],
+                actor=actor,
+                repo=repo,
+                simulate_transient_failure=body.simulate_transient_failure,
+            )
+
+        return {'run': run, 'events': [ev]}
 
     @app.post('/runs/{run_id}/approve')
     def approve_run(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
@@ -233,8 +338,31 @@ def create_app(db_path: str | None = None) -> FastAPI:
         approved = repo.approve_run(actor.workspace_id, run_id, actor.user_id)
         if not approved:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='Run approval failed.')
-        repo.add_run_event(run_id, 'approve', 'approved', {'approved_by': actor.email, 'role': actor.role})
-        return {'run': approved, 'events': repo.list_run_events(actor.workspace_id, run_id)}
+        repo.add_run_event(run_id, 'approve', 'approved', {'approved_by': actor.email or actor.user_id, 'role': actor.role})
+        return {'run': approved, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
+
+    @app.post('/runs/{run_id}/approve-and-execute')
+    def approve_and_execute_run(
+        run_id: str,
+        body: ExecuteRunRequest = ExecuteRunRequest(),
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        require_write_role(actor)
+        existing = repo.get_run(actor.workspace_id, run_id)
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+        if existing['status'] == 'planned':
+            approved = repo.approve_run(actor.workspace_id, run_id, actor.user_id)
+            if not approved:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='Run approval failed.')
+            repo.add_run_event(run_id, 'approve', 'approved', {'approved_by': actor.email or actor.user_id, 'role': actor.role})
+        return execute_run(
+            run_id=run_id,
+            actor=actor,
+            repo=repo,
+            idempotency_key=body.idempotency_key,
+            simulate_transient_failure=body.simulate_transient_failure,
+        )
 
     @app.post('/runs/{run_id}/execute')
     def run_execute(
@@ -250,23 +378,43 @@ def create_app(db_path: str | None = None) -> FastAPI:
             simulate_transient_failure=body.simulate_transient_failure,
         )
 
+    @app.post('/runs/{run_id}/ui-ack')
+    def ui_ack(
+        run_id: str,
+        body: UiAckRequest,
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        return acknowledge_ui_actions(
+            run_id=run_id,
+            actor=actor,
+            repo=repo,
+            confirmed_actions=body.confirmed_actions,
+            route=body.route,
+            selected_transaction_id=body.selected_transaction_id,
+            detail_open=body.detail_open,
+        )
+
     @app.get('/runs')
-    def list_runs(actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
-        return {'workspace_id': actor.workspace_id, 'items': repo.list_runs(actor.workspace_id)}
+    def list_runs(
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        return {'workspace_id': actor.workspace_id, 'items': repo.list_runs(actor.workspace_id, limit=limit, offset=offset)}
 
     @app.get('/runs/{run_id}')
     def get_run(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         run = repo.get_run(actor.workspace_id, run_id)
         if not run:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
-        return {'run': run, 'events': repo.list_run_events(actor.workspace_id, run_id)}
+        return {'run': run, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
     @app.get('/runs/{run_id}/events')
     def get_run_events(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         run = repo.get_run(actor.workspace_id, run_id)
         if not run:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
-        return {'run_id': run_id, 'items': repo.list_run_events(actor.workspace_id, run_id)}
+        return {'run_id': run_id, 'items': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
     return app
 

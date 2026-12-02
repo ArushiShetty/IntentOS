@@ -1,20 +1,23 @@
-"""Action registry and context-aware shortest-path workflow planner."""
+"""Universal action registry and context-aware Dijkstra planner across 4 services."""
 from __future__ import annotations
 
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
 
 from app.intent import IntentContextInput, StructuredIntent
 from app.planner import Action, plan
-from app.repository import Repository
+
+ActionCategory = Literal['ui', 'data', 'business']
 
 
 @dataclass(frozen=True)
 class ActionSpec:
     name: str
     label: str
+    action_type: ActionCategory
     requires: frozenset[str]
     adds: frozenset[str]
     removes: frozenset[str] = frozenset()
@@ -37,6 +40,7 @@ class ActionSpec:
         return {
             'name': self.name,
             'label': self.label,
+            'action_type': self.action_type,
             'cost': self.cost,
             'roles': sorted(self.roles),
             'requires': sorted(self.requires),
@@ -47,70 +51,218 @@ class ActionSpec:
 
 
 ACTION_SPECS: list[ActionSpec] = [
+    # --- Data Actions ---
     ActionSpec(
-        name='navigate_transactions',
-        label='Open Transactions workspace view',
+        name='fetch_transaction_by_id',
+        label='Fetch target payment record',
+        action_type='data',
         requires=frozenset(),
-        adds=frozenset({'on_transactions_view'}),
-        verification='Workspace transaction scope confirmed.',
-    ),
-    ActionSpec(
-        name='fetch_transactions',
-        label='Fetch workspace transactions',
-        requires=frozenset({'on_transactions_view'}),
-        adds=frozenset({'transactions_loaded'}),
-        verification='Transaction rows loaded from authorized workspace.',
-    ),
-    ActionSpec(
-        name='select_transaction',
-        label='Locate target payment record',
-        requires=frozenset({'transactions_loaded'}),
-        adds=frozenset({'tx_selected'}),
-        verification='Target transaction ID matched in workspace.',
-    ),
-    ActionSpec(
-        name='inspect_transaction_detail',
-        label='Inspect failure code and detail',
-        requires=frozenset({'tx_selected'}),
-        adds=frozenset({'tx_inspected'}),
-        verification='Transaction status and failure reason read.',
+        adds=frozenset({'tx_data_loaded'}),
+        cost=1,
+        verification='Target payment fetched directly by ID within workspace scope.',
     ),
     ActionSpec(
         name='fetch_related_ticket',
-        label='Check existing support ticket',
-        requires=frozenset({'tx_inspected'}),
-        adds=frozenset({'ticket_checked'}),
-        verification='Ticket table checked for duplicate guard.',
+        label='Check related support ticket',
+        action_type='data',
+        requires=frozenset({'tx_data_loaded'}),
+        adds=frozenset({'ticket_data_loaded'}),
+        cost=1,
+        verification='Ticket table checked for existing support case.',
     ),
     ActionSpec(
-        name='filter_unresolved_failed',
-        label='Filter unresolved failed payments in range',
-        requires=frozenset({'transactions_loaded'}),
-        adds=frozenset({'unresolved_batch_ready'}),
-        verification='Exact target IDs for unresolved failed payments locked.',
+        name='fetch_transactions',
+        label='Query filtered workspace transactions',
+        action_type='data',
+        requires=frozenset(),
+        adds=frozenset({'transactions_loaded'}),
+        cost=1,
+        verification='Filtered transactions loaded from authorized workspace.',
     ),
+    ActionSpec(
+        name='query_unresolved_failed',
+        label='Query unresolved failed payments (indexed)',
+        action_type='data',
+        requires=frozenset(),
+        adds=frozenset({'unresolved_batch_ready'}),
+        cost=1,
+        verification='Exact eligible failed payments without tickets locked via indexed DB query.',
+    ),
+    ActionSpec(
+        name='fetch_tickets',
+        label='Query workspace support tickets',
+        action_type='data',
+        requires=frozenset(),
+        adds=frozenset({'tickets_loaded'}),
+        cost=1,
+        verification='Support tickets loaded with workspace isolation.',
+    ),
+    ActionSpec(
+        name='aggregate_monthly_report',
+        label='Aggregate calendar-month payment metrics',
+        action_type='data',
+        requires=frozenset(),
+        adds=frozenset({'report_ready'}),
+        cost=1,
+        verification='Calendar-month counts, succeeded revenue, and failure breakdown computed.',
+    ),
+    ActionSpec(
+        name='generate_csv_report',
+        label='Prepare matching CSV export',
+        action_type='data',
+        requires=frozenset({'report_ready'}),
+        adds=frozenset({'csv_ready'}),
+        cost=1,
+        verification='CSV download endpoint bound to identical date bounds.',
+    ),
+    ActionSpec(
+        name='fetch_selected_products',
+        label='Load 3 selected products from catalogue',
+        action_type='data',
+        requires=frozenset(),
+        adds=frozenset({'products_loaded'}),
+        cost=1,
+        verification='Selected workspace products retrieved from DB.',
+    ),
+    ActionSpec(
+        name='compare_products_matrix',
+        label='Compare product attributes',
+        action_type='data',
+        requires=frozenset({'products_loaded'}),
+        adds=frozenset({'comparison_ready'}),
+        cost=1,
+        verification='Pricing, SLA, and specs compared.',
+    ),
+    # --- UI Actions (allowlisted frontend router + state) ---
+    ActionSpec(
+        name='NAVIGATE_TO_SERVICE',
+        label='Navigate to target service',
+        action_type='ui',
+        requires=frozenset(),
+        adds=frozenset({'on_target_service'}),
+        cost=1,
+        verification='Confirmed by client router on destination service.',
+    ),
+    ActionSpec(
+        name='SET_TRANSACTION_FILTERS',
+        label='Apply payment filters in Transactions view',
+        action_type='ui',
+        requires=frozenset({'on_target_service', 'transactions_loaded'}),
+        adds=frozenset({'tx_filters_applied'}),
+        cost=1,
+        verification='Confirmed by client filter state.',
+    ),
+    ActionSpec(
+        name='SELECT_TRANSACTION',
+        label='Select target payment in ledger',
+        action_type='ui',
+        requires=frozenset({'on_target_service', 'tx_data_loaded'}),
+        adds=frozenset({'tx_selected'}),
+        cost=1,
+        verification='Confirmed by client selection state.',
+    ),
+    ActionSpec(
+        name='OPEN_TRANSACTION_DETAIL',
+        label='Open payment detail view',
+        action_type='ui',
+        requires=frozenset({'tx_selected', 'ticket_data_loaded'}),
+        adds=frozenset({'tx_detail_open'}),
+        cost=1,
+        verification='Confirmed by rendered payment detail view.',
+    ),
+    ActionSpec(
+        name='SET_PRODUCT_FILTERS',
+        label='Apply product catalogue filters',
+        action_type='ui',
+        requires=frozenset({'on_target_service', 'products_loaded'}),
+        adds=frozenset({'product_filters_applied'}),
+        cost=1,
+        verification='Confirmed by Products view filter state.',
+    ),
+    ActionSpec(
+        name='SELECT_PRODUCTS',
+        label='Select 3 products for comparison',
+        action_type='ui',
+        requires=frozenset({'product_filters_applied'}),
+        adds=frozenset({'products_selected'}),
+        cost=1,
+        verification='Confirmed by Products multi-select state.',
+    ),
+    ActionSpec(
+        name='OPEN_COMPARISON',
+        label='Open side-by-side product comparison',
+        action_type='ui',
+        requires=frozenset({'products_selected', 'comparison_ready'}),
+        adds=frozenset({'comparison_open'}),
+        cost=1,
+        verification='Confirmed by rendered product comparison panel.',
+    ),
+    ActionSpec(
+        name='SET_REPORT_DATE_RANGE',
+        label='Set calendar-month report date range',
+        action_type='ui',
+        requires=frozenset({'on_target_service', 'csv_ready'}),
+        adds=frozenset({'report_range_set'}),
+        cost=1,
+        verification='Confirmed by Reports date-range state.',
+    ),
+    ActionSpec(
+        name='OPEN_REPORT',
+        label='Open Reports view with generated metrics',
+        action_type='ui',
+        requires=frozenset({'report_range_set'}),
+        adds=frozenset({'report_open'}),
+        cost=1,
+        verification='Confirmed by rendered Reports view and CSV button.',
+    ),
+    ActionSpec(
+        name='OPEN_SUPPORT',
+        label='Open Support tickets view',
+        action_type='ui',
+        requires=frozenset({'on_target_service'}),
+        adds=frozenset({'support_open'}),
+        cost=1,
+        verification='Confirmed by Support view.',
+    ),
+    ActionSpec(
+        name='SELECT_TICKETS',
+        label='Highlight target tickets in Support',
+        action_type='ui',
+        requires=frozenset({'support_open'}),
+        adds=frozenset({'tickets_highlighted'}),
+        cost=1,
+        verification='Confirmed by rendered Support ticket highlights.',
+    ),
+    # --- Business Write Actions ---
     ActionSpec(
         name='create_batch_tickets',
-        label='Create support tickets for unresolved cases',
+        label='Create support tickets for approved targets',
+        action_type='business',
         requires=frozenset({'unresolved_batch_ready'}),
         adds=frozenset({'batch_tickets_present'}),
         roles=frozenset({'admin', 'operator'}),
+        cost=1,
         requires_approval=True,
-        verification='Tickets inserted with unique workspace+transaction constraint.',
+        verification='Tickets inserted strictly for approved target IDs with unique constraint.',
     ),
     ActionSpec(
         name='verify_batch_tickets',
         label='Verify created tickets in database',
+        action_type='business',
         requires=frozenset({'batch_tickets_present'}),
         adds=frozenset({'batch_verified'}),
-        verification='Independent DB read confirms all target tickets exist.',
+        cost=1,
+        verification='Independent DB read confirms all approved tickets exist.',
     ),
     ActionSpec(
-        name='aggregate_monthly_report',
-        label='Aggregate monthly payment metrics',
-        requires=frozenset({'transactions_loaded'}),
-        adds=frozenset({'report_ready'}),
-        verification='Summary counts and failure-code breakdown computed from DB.',
+        name='finalize_support_handoff',
+        label='Complete ticket triage & open Support',
+        action_type='ui',
+        requires=frozenset({'batch_verified', 'tickets_highlighted'}),
+        adds=frozenset({'triage_complete'}),
+        roles=frozenset({'admin', 'operator'}),
+        cost=1,
+        verification='Confirmed by Support view showing newly created tickets.',
     ),
 ]
 
@@ -126,7 +278,7 @@ def build_workflow_plan(
     intent: StructuredIntent,
     context: IntentContextInput,
     role: str,
-    repo: Repository,
+    repo: Any,
     workspace_id: str,
 ) -> dict[str, Any]:
     """Derive validated initial facts from DB/context and compute shortest valid path."""
@@ -140,9 +292,10 @@ def build_workflow_plan(
             'total_cost': 0,
             'requires_approval': False,
             'target_transaction_ids': [],
+            'proposed_targets': [],
         }
 
-    if intent.objective in ('compare_products', 'unsupported'):
+    if intent.objective == 'unsupported':
         return {
             'status': 'unsupported',
             'reason': intent.unsupported_reason,
@@ -152,15 +305,13 @@ def build_workflow_plan(
             'total_cost': 0,
             'requires_approval': False,
             'target_transaction_ids': [],
+            'proposed_targets': [],
         }
 
     initial_facts: set[str] = set()
     target_tx_ids: list[str] = []
-
-    if context.current_view in ('transactions', 'transaction_detail'):
-        initial_facts.add('on_transactions_view')
-    if context.loaded_transactions or context.current_view == 'transaction_detail':
-        initial_facts.add('transactions_loaded')
+    proposed_targets: list[dict[str, Any]] = []
+    excluded_summary: dict[str, int] = {}
 
     if intent.objective == 'investigate_payment':
         assert intent.transaction_id is not None
@@ -169,21 +320,101 @@ def build_workflow_plan(
             return {
                 'status': 'no_path',
                 'reason': 'Target transaction does not exist in this workspace.',
-                'initial_facts': sorted(initial_facts),
-                'goal_facts': ['ticket_checked'],
+                'initial_facts': [],
+                'goal_facts': ['tx_detail_open'],
                 'steps': [],
                 'total_cost': 0,
                 'requires_approval': False,
                 'target_transaction_ids': [],
+                'proposed_targets': [],
             }
         target_tx_ids = [tx_row['id']]
-        if context.current_view == 'transaction_detail' and context.transaction_id == tx_row['id']:
-            initial_facts.update({'on_transactions_view', 'transactions_loaded', 'tx_selected'})
-        goal_facts = frozenset({'ticket_checked'})
+        if context.current_view in ('transactions', 'transaction_detail'):
+            initial_facts.add('on_target_service')
+        if context.transaction_id == tx_row['id']:
+            if context.loaded_transactions:
+                initial_facts.add('tx_data_loaded')
+            if context.current_view in ('transactions', 'transaction_detail'):
+                initial_facts.add('tx_selected')
+            if context.current_view == 'transaction_detail':
+                initial_facts.update({'tx_data_loaded', 'ticket_data_loaded', 'tx_detail_open'})
+        goal_facts = frozenset({'tx_detail_open'})
+
+    elif intent.objective == 'filter_payments':
+        if context.current_view in ('transactions', 'transaction_detail'):
+            initial_facts.add('on_target_service')
+        goal_facts = frozenset({'tx_filters_applied'})
+
     elif intent.objective == 'triage_failed_payments':
-        goal_facts = frozenset({'batch_verified'})
+        if role == 'viewer':
+            return {
+                'status': 'blocked_permission',
+                'reason': f'Role "{role}" is read-only and cannot execute write actions.',
+                'initial_facts': [],
+                'goal_facts': ['triage_complete'],
+                'steps': [],
+                'total_cost': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+            }
+        days = intent.time_range_days or 7
+        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        all_failed_in_range = repo.list_transactions(workspace_id, status='failed', from_iso=from_iso, limit=200)
+        eligible = [tx for tx in all_failed_in_range if not tx.get('ticket_id')]
+        already_ticketed = len(all_failed_in_range) - len(eligible)
+        excluded_summary = {
+            'total_failed_in_range': len(all_failed_in_range),
+            'already_have_ticket': already_ticketed,
+            'eligible_without_ticket': len(eligible),
+        }
+        if len(eligible) == 0:
+            return {
+                'status': 'no_op_satisfied',
+                'reason': (
+                    f'No failed payments without support tickets found in the last {days} days '
+                    f'({already_ticketed} failed payments already have tickets). No write approval needed.'
+                ),
+                'initial_facts': ['unresolved_batch_ready'],
+                'goal_facts': ['triage_complete'],
+                'steps': [],
+                'total_cost': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+                'excluded_summary': excluded_summary,
+            }
+        target_tx_ids = [tx['id'] for tx in eligible]
+        proposed_targets = [
+            {
+                'id': tx['id'],
+                'reference': tx['reference'],
+                'customer_label': tx['customer_label'],
+                'amount_minor': tx['amount_minor'],
+                'currency': tx['currency'],
+                'failure_code': tx.get('failure_code'),
+            }
+            for tx in eligible
+        ]
+        if context.current_view == 'tickets':
+            initial_facts.update({'on_target_service', 'support_open'})
+        goal_facts = frozenset({'triage_complete'})
+
+    elif intent.objective == 'list_tickets':
+        if context.current_view == 'tickets':
+            initial_facts.update({'on_target_service', 'support_open'})
+        goal_facts = frozenset({'tickets_loaded', 'support_open'})
+
     elif intent.objective == 'monthly_report':
-        goal_facts = frozenset({'report_ready'})
+        if context.current_view == 'reports':
+            initial_facts.add('on_target_service')
+        goal_facts = frozenset({'report_open'})
+
+    elif intent.objective == 'compare_products':
+        if context.current_view == 'products':
+            initial_facts.add('on_target_service')
+        goal_facts = frozenset({'comparison_open'})
+
     else:
         goal_facts = frozenset()
 
@@ -194,7 +425,7 @@ def build_workflow_plan(
         return {
             'status': 'blocked_permission' if intent.write_intent and role == 'viewer' else 'no_path',
             'reason': (
-                f'Role "{role}" is not permitted to execute write actions in this workflow.'
+                f'Role "{role}" is read-only and cannot execute write actions.'
                 if intent.write_intent and role == 'viewer'
                 else 'No valid workflow path satisfies the requested goal.'
             ),
@@ -204,6 +435,8 @@ def build_workflow_plan(
             'total_cost': 0,
             'requires_approval': False,
             'target_transaction_ids': target_tx_ids,
+            'proposed_targets': proposed_targets,
+            'excluded_summary': excluded_summary,
         }
 
     steps = [SPEC_BY_NAME[name].to_dict() for name in step_names]
@@ -219,4 +452,6 @@ def build_workflow_plan(
         'total_cost': total_cost,
         'requires_approval': requires_approval,
         'target_transaction_ids': target_tx_ids,
+        'proposed_targets': proposed_targets,
+        'excluded_summary': excluded_summary,
     }

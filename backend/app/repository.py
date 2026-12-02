@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -62,6 +63,7 @@ class Repository:
         if raw_path != ':memory:':
             Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
         self._memory_conn: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
         if raw_path == ':memory:':
             self._memory_conn = sqlite3.connect(':memory:', check_same_thread=False)
             self._memory_conn.row_factory = sqlite3.Row
@@ -156,6 +158,26 @@ class Repository:
                   detail_json TEXT NOT NULL DEFAULT '{}',
                   created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS products (
+                  id TEXT PRIMARY KEY,
+                  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+                  sku TEXT NOT NULL,
+                  name TEXT NOT NULL,
+                  category TEXT NOT NULL,
+                  monthly_price_minor INTEGER NOT NULL CHECK (monthly_price_minor >= 0),
+                  currency TEXT NOT NULL DEFAULT 'INR',
+                  availability TEXT NOT NULL DEFAULT 'in_stock',
+                  stock_quantity INTEGER NOT NULL DEFAULT 10,
+                  description TEXT NOT NULL DEFAULT '',
+                  specs_json TEXT NOT NULL DEFAULT '{}',
+                  settlement_sla_hours INTEGER NOT NULL DEFAULT 24,
+                  transaction_fee_bps INTEGER NOT NULL DEFAULT 0,
+                  supported_rails TEXT NOT NULL DEFAULT '',
+                  fraud_shield_included INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL,
+                  UNIQUE (workspace_id, sku)
+                );
                 """
             )
             conn.commit()
@@ -213,6 +235,8 @@ class Repository:
                 ('PAY-SYN-1019', 'Aether Telecom (Synthetic)', 365000, 'succeeded', None, None, 21),
                 ('PAY-SYN-1020', 'Meridian Health (Synthetic)', 590000, 'succeeded', None, None, 25),
                 ('PAY-SYN-1021', 'Cobalt Transit (Synthetic)', 155000, 'succeeded', None, None, 28),
+                ('PAY-SYN-1025', 'PrevMonth Alpha (Synthetic)', 420000, 'succeeded', None, None, 35),
+                ('PAY-SYN-1026', 'PrevMonth Beta (Synthetic)', 195000, 'failed', 'gateway_timeout', 'Timeout in previous calendar month.', 38),
                 # 3 pending transactions
                 ('PAY-SYN-1022', 'Zenith Apparel (Synthetic)', 112000, 'pending', None, None, 0),
                 ('PAY-SYN-1023', 'Vector Analytics (Synthetic)', 275000, 'pending', None, None, 0),
@@ -277,6 +301,60 @@ class Repository:
                     ),
                 )
 
+            products = [
+                ('LAP-SYN-01', 'AeroBook 14 Lite (Synthetic)', 'Laptop', 5499900, 'in_stock', 22, 'Lightweight operations ultrabook for finance teams.', {'ram': '16GB', 'storage': '512GB SSD', 'processor': 'Core Ultra 5'}, 24, 0, 'Corporate Procurement', 1),
+                ('LAP-SYN-02', 'Vortex Pro 15 (Synthetic)', 'Laptop', 6899900, 'in_stock', 15, 'High-memory workstation for ledger reconciliation.', {'ram': '16GB', 'storage': '1TB SSD', 'processor': 'Ryzen 7 7840U'}, 24, 0, 'Corporate Procurement', 1),
+                ('LAP-SYN-03', 'ThinkSlate M3 (Synthetic)', 'Laptop', 7499900, 'limited', 6, 'Long-battery business laptop with hardware TPM.', {'ram': '24GB', 'storage': '512GB SSD', 'processor': 'Core Ultra 7'}, 24, 0, 'Corporate Procurement', 1),
+                ('LAP-SYN-04', 'ZenDesk Air 13 (Synthetic)', 'Laptop', 4999900, 'in_stock', 30, 'Entry-level analyst laptop with matte anti-glare panel.', {'ram': '8GB', 'storage': '512GB SSD', 'processor': 'Core i5-1335U'}, 24, 0, 'Corporate Procurement', 0),
+                ('LAP-SYN-05', 'PulseBook 14 (Synthetic)', 'Laptop', 7850000, 'in_stock', 11, 'Developer-grade laptop with dual Thunderbolt ports.', {'ram': '32GB', 'storage': '1TB SSD', 'processor': 'Ryzen 7 Pro'}, 24, 0, 'Corporate Procurement', 1),
+                ('LAP-SYN-06', 'Titan Studio 16 (Synthetic)', 'Laptop', 11899900, 'in_stock', 5, 'Flagship 16-inch workstation for data engineering.', {'ram': '32GB', 'storage': '2TB SSD', 'processor': 'Core Ultra 9'}, 24, 0, 'Corporate Procurement', 1),
+                ('PGW-SYN-01', 'Starter Checkout', 'Payment Gateway', 199900, 'in_stock', 100, 'Standard checkout link and hosted payment page.', {'uptime_sla': '99.9%'}, 48, 195, 'UPI, Cards, NetBanking', 0),
+                ('PGW-SYN-02', 'Growth Orchestrator', 'Payment Gateway', 499900, 'in_stock', 100, 'Smart multi-acquirer routing with auto-retries.', {'uptime_sla': '99.95%'}, 24, 165, 'UPI, Cards, NetBanking, Wallets', 1),
+                ('PGW-SYN-03', 'Instant UPI Rail', 'Payment Gateway', 299900, 'in_stock', 100, 'Zero-MDR UPI Intent and AutoPay mandates.', {'uptime_sla': '99.95%'}, 1, 95, 'UPI AutoPay, QR, Intent', 0),
+                ('PGW-SYN-04', 'Subscription Billing Core', 'Payment Gateway', 399900, 'in_stock', 100, 'Recurring card & e-mandate billing engine.', {'dunning': 'Automated'}, 24, 180, 'Cards, eNACH, UPI', 1),
+                ('PGW-SYN-05', 'Omnichannel Link Hub', 'Payment Gateway', 249900, 'limited', 18, 'Shareable payment links over SMS and WhatsApp.', {'expiry_rules': 'Custom'}, 24, 190, 'UPI, Cards', 0),
+                ('PGW-SYN-06', 'Enterprise Gateway Mesh', 'Payment Gateway', 999900, 'in_stock', 50, 'Dedicated VPC gateway with custom acquirer weights.', {'uptime_sla': '99.99%'}, 4, 125, 'UPI, Cards, NetBanking, International', 1),
+                ('TRS-SYN-01', 'Enterprise Vault', 'Treasury & Payouts', 1299900, 'in_stock', 40, 'Automated treasury sweeps and T+0 payouts.', {'rails': 'RTGS, NEFT, IMPS'}, 4, 130, 'UPI, Cards, RTGS, NEFT, International', 1),
+                ('TRS-SYN-02', 'Global Payouts Pro', 'Treasury & Payouts', 899900, 'in_stock', 35, 'Cross-border vendor payouts with FX lock.', {'currencies': '28+'}, 12, 175, 'SWIFT, SEPA, ACH, UPI', 1),
+                ('TRS-SYN-03', 'Escrow Ledger Lite', 'Treasury & Payouts', 599900, 'in_stock', 25, 'Split-settlement marketplace escrow accounts.', {'split_rules': 'Up to 20'}, 24, 150, 'IMPS, NEFT, UPI', 0),
+                ('TRS-SYN-04', 'Payroll Disbursal API', 'Treasury & Payouts', 449900, 'in_stock', 60, 'Bulk salary and contractor payouts with TDS tags.', {'batch_limit': '10,000 rows'}, 6, 110, 'IMPS, NEFT', 1),
+                ('TRS-SYN-05', 'Reconciliation Engine', 'Treasury & Payouts', 649900, 'limited', 9, 'Automated UTR matching against bank statements.', {'auto_match': '99.2%'}, 12, 0, 'Bank Feeds, SFTP', 1),
+                ('TRS-SYN-06', 'Instant Refund Desk', 'Treasury & Payouts', 349900, 'in_stock', 45, 'Source-to-source instant refund orchestration.', {'sla': 'Under 60s'}, 1, 85, 'UPI, IMPS, Cards', 1),
+                ('POS-SYN-01', 'Pocket Tap Terminal', 'POS & Hardware', 899900, 'in_stock', 40, 'NFC tap-to-pay reader with 4G eSIM.', {'battery': '48h'}, 24, 150, 'NFC, Chip, UPI QR', 0),
+                ('POS-SYN-02', 'Smart Countertop Pro', 'POS & Hardware', 1499900, 'in_stock', 18, 'Dual-screen Android POS with thermal printer.', {'printer': '58mm thermal'}, 24, 140, 'NFC, Chip, Magstripe, UPI QR', 1),
+                ('POS-SYN-03', 'Dynamic QR Soundbox', 'POS & Hardware', 249900, 'in_stock', 85, 'Voice-confirmed dynamic UPI QR counter unit.', {'audio': '8W speaker'}, 1, 0, 'UPI QR', 0),
+                ('POS-SYN-04', 'Kiosk Self-Pay 21', 'POS & Hardware', 4299900, 'preorder', 4, '21-inch retail self-checkout payment kiosk.', {'display': '21-inch FHD'}, 24, 135, 'NFC, UPI QR, Cards', 1),
+                ('POS-SYN-05', 'Fleet Fuel Terminal', 'POS & Hardware', 1999900, 'limited', 7, 'Ruggedized IP65 outdoor payment terminal.', {'rating': 'IP65'}, 24, 160, 'NFC, Chip, Fleet Card', 1),
+                ('POS-SYN-06', 'SoftPOS Android SDK', 'POS & Hardware', 149900, 'in_stock', 200, 'Turn NFC Android phones into contactless terminals.', {'certification': 'PCI MPoC'}, 24, 145, 'NFC Tap-to-Pay', 1),
+            ]
+            for idx, (sku, name, cat, price, avail, stock, desc, specs, sla, bps, rails, shield) in enumerate(products, start=1):
+                conn.execute(
+                    """
+                    INSERT INTO products (
+                      id, workspace_id, sku, name, category, monthly_price_minor, currency,
+                      availability, stock_quantity, description, specs_json,
+                      settlement_sla_hours, transaction_fee_bps, supported_rails, fraud_shield_included, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f'40000000-0000-4000-8000-{idx:012d}',
+                        DEMO_WORKSPACE_ID,
+                        sku,
+                        name,
+                        cat,
+                        price,
+                        avail,
+                        stock,
+                        desc,
+                        json.dumps(specs),
+                        sla,
+                        bps,
+                        rails,
+                        shield,
+                        _utc_iso(now - timedelta(days=idx)),
+                    ),
+                )
+
             conn.commit()
         finally:
             self._close(conn)
@@ -338,19 +416,25 @@ class Repository:
         from_iso: str | None = None,
         to_iso: str | None = None,
         search: str | None = None,
+        unresolved_only: bool = False,
+        limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             clauses = ['t.workspace_id = ?']
             params: list[Any] = [workspace_id]
-            if status and status != 'all':
+            if unresolved_only:
+                clauses.append("t.status = 'failed'")
+                clauses.append('tk.id IS NULL')
+            elif status and status != 'all':
                 clauses.append('t.status = ?')
                 params.append(status)
             if from_iso:
                 clauses.append('t.created_at >= ?')
                 params.append(from_iso)
             if to_iso:
-                clauses.append('t.created_at <= ?')
+                clauses.append('t.created_at < ?')
                 params.append(to_iso)
             if search:
                 clauses.append('(LOWER(t.reference) LIKE ? OR LOWER(t.customer_label) LIKE ? OR LOWER(COALESCE(t.failure_code, \'\')) LIKE ?)')
@@ -358,6 +442,7 @@ class Repository:
                 params.extend([term, term, term])
 
             where_sql = ' AND '.join(clauses)
+            params.extend([max(1, min(limit, 200)), max(0, offset)])
             rows = conn.execute(
                 f"""
                 SELECT
@@ -369,6 +454,7 @@ class Repository:
                   ON tk.workspace_id = t.workspace_id AND tk.transaction_id = t.id
                 WHERE {where_sql}
                 ORDER BY t.created_at DESC, t.reference ASC
+                LIMIT ? OFFSET ?
                 """,
                 params,
             ).fetchall()
@@ -419,11 +505,104 @@ class Repository:
 
     # --- Tickets ---
 
-    def list_tickets(self, workspace_id: str) -> list[dict[str, Any]]:
+    @staticmethod
+    def _decode_product(row: dict[str, Any]) -> dict[str, Any]:
+        row['fraud_shield_included'] = bool(row.get('fraud_shield_included'))
+        raw_specs = row.pop('specs_json', '{}')
+        row['specs'] = json.loads(raw_specs) if isinstance(raw_specs, str) else (raw_specs or {})
+        return row
+
+    def list_products(
+        self,
+        workspace_id: str,
+        category: str | None = None,
+        max_price_minor: int | None = None,
+        availability: str | None = None,
+        search: str | None = None,
+        sort_by: str = 'price_asc',
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
+            clauses = ['workspace_id = ?']
+            params: list[Any] = [workspace_id]
+            if category and category != 'all':
+                clauses.append('LOWER(category) = LOWER(?)')
+                params.append(category.strip())
+            if max_price_minor is not None:
+                clauses.append('monthly_price_minor <= ?')
+                params.append(max_price_minor)
+            if availability and availability != 'all':
+                clauses.append('availability = ?')
+                params.append(availability)
+            if search and search.strip():
+                term = f'%{search.strip().lower()}%'
+                clauses.append('(LOWER(name) LIKE ? OR LOWER(sku) LIKE ? OR LOWER(description) LIKE ?)')
+                params.extend([term, term, term])
+            order_sql = 'monthly_price_minor ASC, name ASC'
+            if sort_by == 'price_desc':
+                order_sql = 'monthly_price_minor DESC, name ASC'
+            elif sort_by == 'name':
+                order_sql = 'name ASC'
+            where_sql = ' AND '.join(clauses)
+            params.extend([max(1, min(limit, 200)), max(0, offset)])
             rows = conn.execute(
-                """
+                f'SELECT * FROM products WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?',
+                params,
+            ).fetchall()
+            return [self._decode_product(dict(r)) for r in rows]
+        finally:
+            self._close(conn)
+
+    def get_product(self, workspace_id: str, product_id: str) -> dict[str, Any] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                'SELECT * FROM products WHERE workspace_id = ? AND id = ?',
+                (workspace_id, product_id),
+            ).fetchone()
+            return self._decode_product(dict(row)) if row else None
+        finally:
+            self._close(conn)
+
+    def get_products_by_ids(self, workspace_id: str, product_ids: list[str]) -> list[dict[str, Any]]:
+        if not product_ids:
+            return []
+        conn = self._connect()
+        try:
+            placeholders = ','.join('?' for _ in product_ids)
+            rows = conn.execute(
+                f'SELECT * FROM products WHERE workspace_id = ? AND id IN ({placeholders})',
+                (workspace_id, *product_ids),
+            ).fetchall()
+            return [self._decode_product(dict(r)) for r in rows]
+        finally:
+            self._close(conn)
+
+    def list_tickets(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            clauses = ['tk.workspace_id = ?']
+            params: list[Any] = [workspace_id]
+            if status and status != 'all':
+                clauses.append('tk.status = ?')
+                params.append(status)
+            if search and search.strip():
+                term = f'%{search.strip().lower()}%'
+                clauses.append('(LOWER(t.reference) LIKE ? OR LOWER(tk.summary) LIKE ? OR LOWER(COALESCE(t.failure_code, \'\')) LIKE ?)')
+                params.extend([term, term, term])
+            where_sql = ' AND '.join(clauses)
+            params.extend([max(1, min(limit, 200)), max(0, offset)])
+            rows = conn.execute(
+                f"""
                 SELECT
                   tk.*,
                   t.reference AS transaction_reference,
@@ -437,14 +616,30 @@ class Repository:
                 JOIN transactions t
                   ON t.workspace_id = tk.workspace_id AND t.id = tk.transaction_id
                 JOIN users u ON u.id = tk.created_by
-                WHERE tk.workspace_id = ?
+                WHERE {where_sql}
                 ORDER BY tk.created_at DESC
+                LIMIT ? OFFSET ?
                 """,
-                (workspace_id,),
+                params,
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
             self._close(conn)
+
+    def update_ticket_status(self, workspace_id: str, ticket_id: str, status: str) -> dict[str, Any] | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    'UPDATE tickets SET status = ? WHERE workspace_id = ? AND id = ?',
+                    (status, workspace_id, ticket_id),
+                )
+                conn.commit()
+                if cur.rowcount == 0:
+                    return None
+                return self.get_ticket(workspace_id, ticket_id)
+            finally:
+                self._close(conn)
 
     def get_ticket_by_transaction(self, workspace_id: str, transaction_id: str) -> dict[str, Any] | None:
         conn = self._connect()
@@ -487,27 +682,28 @@ class Repository:
         created_by: str,
         summary: str,
     ) -> dict[str, Any]:
-        conn = self._connect()
-        try:
-            ticket_id = str(uuid.uuid4())
-            now_iso = _utc_iso()
+        with self._lock:
+            conn = self._connect()
             try:
-                conn.execute(
-                    """
-                    INSERT INTO tickets (id, workspace_id, transaction_id, summary, status, created_by, created_at)
-                    VALUES (?, ?, ?, ?, 'open', ?, ?)
-                    """,
-                    (ticket_id, workspace_id, transaction_id, summary, created_by, now_iso),
-                )
-                conn.commit()
-            except sqlite3.IntegrityError as exc:
-                conn.rollback()
-                raise DuplicateTicketError('Ticket already exists for this transaction.') from exc
-            created = self.get_ticket(workspace_id, ticket_id)
-            assert created is not None
-            return created
-        finally:
-            self._close(conn)
+                ticket_id = str(uuid.uuid4())
+                now_iso = _utc_iso()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO tickets (id, workspace_id, transaction_id, summary, status, created_by, created_at)
+                        VALUES (?, ?, ?, ?, 'open', ?, ?)
+                        """,
+                        (ticket_id, workspace_id, transaction_id, summary, created_by, now_iso),
+                    )
+                    conn.commit()
+                except sqlite3.IntegrityError as exc:
+                    conn.rollback()
+                    raise DuplicateTicketError('Ticket already exists for this transaction.') from exc
+                created = self.get_ticket(workspace_id, ticket_id)
+                assert created is not None
+                return created
+            finally:
+                self._close(conn)
 
     # --- Runs & Run Events ---
 
@@ -568,7 +764,7 @@ class Repository:
         finally:
             self._close(conn)
 
-    def list_runs(self, workspace_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    def list_runs(self, workspace_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -578,9 +774,9 @@ class Repository:
                 JOIN users u ON u.id = r.actor_id
                 WHERE r.workspace_id = ?
                 ORDER BY r.created_at DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (workspace_id, limit),
+                (workspace_id, max(1, min(limit, 100)), max(0, offset)),
             ).fetchall()
             return [self._decode_run(dict(r)) for r in rows]
         finally:
@@ -665,7 +861,7 @@ class Repository:
         finally:
             self._close(conn)
 
-    def list_run_events(self, workspace_id: str, run_id: str) -> list[dict[str, Any]]:
+    def list_run_events(self, workspace_id: str, run_id: str, verify_ownership: bool = True) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             rows = conn.execute(

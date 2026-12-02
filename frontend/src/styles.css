@@ -770,6 +770,77 @@ tbody tr.selected-row {
   font-size: 13px;
 }
 
+.global-intent-wrap {
+  margin-bottom: 18px;
+}
+
+.global-intent-form {
+  display: flex;
+  gap: 10px;
+}
+
+.global-intent-form .input {
+  flex: 1;
+}
+
+.badge.status-server_verified,
+.badge.status-ui_confirmed {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.badge.status-dispatched_to_client {
+  border-color: var(--live);
+  color: var(--live);
+}
+
+.compact-panel {
+  padding: 20px 24px;
+}
+
+.two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.result-block {
+  margin-top: 14px;
+}
+
+.approval-box {
+  margin-top: 14px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--raised);
+  border: 1px solid var(--accent);
+}
+
+.product-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.selected-card {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.dev-controls,
+.inspector-details {
+  margin-top: 14px;
+}
+
+.dev-controls summary,
+.inspector-summary {
+  cursor: pointer;
+  font: 500 13px 'Geist Mono', monospace;
+  color: var(--muted);
+}
+
+.inspector-body {
+  margin-top: 14px;
+}
+
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,

@@ -1,4 +1,4 @@
-"""Supabase PostgreSQL repository using PostgREST over HTTPS."""
+"""Supabase PostgreSQL repository using persistent pooled PostgREST connections."""
 from __future__ import annotations
 
 import os
@@ -17,15 +17,20 @@ def _utc_iso(dt: datetime | None = None) -> str:
 
 
 class SupabaseRepository:
-    """PostgreSQL-backed repository using Supabase PostgREST."""
+    """PostgreSQL-backed repository using Supabase PostgREST with HTTP keep-alive pooling."""
 
     def __init__(self, supabase_url: str, service_role_key: str) -> None:
         self.base_url = supabase_url.rstrip('/') + '/rest/v1'
-        self.headers = {
-            'apikey': service_role_key,
-            'Authorization': f'Bearer {service_role_key}',
-            'Content-Type': 'application/json',
-        }
+        self._client = httpx.Client(
+            base_url=self.base_url,
+            timeout=10.0,
+            limits=httpx.Limits(max_connections=30, max_keepalive_connections=15),
+            headers={
+                'apikey': service_role_key,
+                'Authorization': f'Bearer {service_role_key}',
+                'Content-Type': 'application/json',
+            },
+        )
 
     def _request(
         self,
@@ -35,16 +40,12 @@ class SupabaseRepository:
         json_body: Any = None,
         extra_headers: dict[str, str] | None = None,
     ) -> httpx.Response:
-        headers = dict(self.headers)
-        if extra_headers:
-            headers.update(extra_headers)
-        return httpx.request(
+        return self._client.request(
             method,
-            f'{self.base_url}{path}',
+            path,
             params=params,
             json=json_body,
-            headers=headers,
-            timeout=10.0,
+            headers=extra_headers,
         )
 
     def list_demo_users(self) -> list[dict[str, Any]]:
@@ -98,24 +99,35 @@ class SupabaseRepository:
         from_iso: str | None = None,
         to_iso: str | None = None,
         search: str | None = None,
+        unresolved_only: bool = False,
+        limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('select', '*,tickets(id,status)'),
             ('order', 'created_at.desc,reference.asc'),
+            ('limit', str(max(1, min(limit, 200)))),
+            ('offset', str(max(0, offset))),
         ]
-        if status and status != 'all':
+        if unresolved_only:
+            params.append(('status', 'eq.failed'))
+            params.append(('tickets', 'is.null'))
+        elif status and status != 'all':
             params.append(('status', f'eq.{status}'))
         if from_iso:
             params.append(('created_at', f'gte.{from_iso}'))
         if to_iso:
-            params.append(('created_at', f'lte.{to_iso}'))
+            params.append(('created_at', f'lt.{to_iso}'))
         if search and search.strip():
             term = search.strip()
             params.append(('or', f'(reference.ilike.*{term}*,customer_label.ilike.*{term}*,failure_code.ilike.*{term}*)'))
         resp = self._request('GET', '/transactions', params=params)
         resp.raise_for_status()
-        return [self._normalize_tx(r) for r in resp.json()]
+        rows = [self._normalize_tx(r) for r in resp.json()]
+        if unresolved_only:
+            rows = [r for r in rows if not r.get('ticket_id')]
+        return rows
 
     def get_transaction(self, workspace_id: str, transaction_id: str) -> dict[str, Any] | None:
         params: list[tuple[str, str]] = [
@@ -156,15 +168,52 @@ class SupabaseRepository:
         row['failure_code'] = tx.get('failure_code')
         return row
 
-    def list_tickets(self, workspace_id: str) -> list[dict[str, Any]]:
+    def list_tickets(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
             ('order', 'created_at.desc'),
+            ('limit', str(max(1, min(limit, 200)))),
+            ('offset', str(max(0, offset))),
         ]
+        if status and status != 'all':
+            params.append(('status', f'eq.{status}'))
         resp = self._request('GET', '/tickets', params=params)
         resp.raise_for_status()
-        return [self._normalize_ticket(r) for r in resp.json()]
+        rows = [self._normalize_ticket(r) for r in resp.json()]
+        if search and search.strip():
+            term = search.strip().lower()
+            rows = [
+                r for r in rows
+                if term in (r.get('transaction_reference') or '').lower()
+                or term in (r.get('summary') or '').lower()
+                or term in (r.get('failure_code') or '').lower()
+            ]
+        return rows
+
+    def update_ticket_status(self, workspace_id: str, ticket_id: str, status: str) -> dict[str, Any] | None:
+        resp = self._request(
+            'PATCH',
+            '/tickets',
+            params=[
+                ('workspace_id', f'eq.{workspace_id}'),
+                ('id', f'eq.{ticket_id}'),
+                ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
+            ],
+            json_body={'status': status},
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return self._normalize_ticket(rows[0]) if rows else None
 
     def get_ticket_by_transaction(self, workspace_id: str, transaction_id: str) -> dict[str, Any] | None:
         params: list[tuple[str, str]] = [
@@ -210,6 +259,7 @@ class SupabaseRepository:
         resp = self._request(
             'POST',
             '/tickets',
+            params=[('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)')],
             json_body=payload,
             extra_headers={'Prefer': 'return=representation'},
         )
@@ -220,9 +270,78 @@ class SupabaseRepository:
             if 'duplicate' in body_text or 'unique' in body_text or '23505' in body_text:
                 raise DuplicateTicketError('Ticket already exists for this transaction.')
             resp.raise_for_status()
+        rows = resp.json()
+        if rows:
+            return self._normalize_ticket(rows[0])
         created = self.get_ticket(workspace_id, payload['id'])
         assert created is not None
         return created
+
+    # --- Products ---
+
+    def list_products(
+        self,
+        workspace_id: str,
+        category: str | None = None,
+        max_price_minor: int | None = None,
+        availability: str | None = None,
+        search: str | None = None,
+        sort_by: str = 'price_asc',
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        order_col = 'monthly_price_minor.asc,name.asc'
+        if sort_by == 'price_desc':
+            order_col = 'monthly_price_minor.desc,name.asc'
+        elif sort_by == 'name':
+            order_col = 'name.asc'
+
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('order', order_col),
+            ('limit', str(max(1, min(limit, 200)))),
+            ('offset', str(max(0, offset))),
+        ]
+        if category and category != 'all':
+            params.append(('category', f'ilike.{category.strip()}'))
+        if max_price_minor is not None:
+            params.append(('monthly_price_minor', f'lte.{max_price_minor}'))
+        if availability and availability != 'all':
+            params.append(('availability', f'eq.{availability}'))
+        if search and search.strip():
+            term = search.strip()
+            params.append(('or', f'(name.ilike.*{term}*,sku.ilike.*{term}*,description.ilike.*{term}*)'))
+
+        resp = self._request('GET', '/products', params=params)
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_product(self, workspace_id: str, product_id: str) -> dict[str, Any] | None:
+        resp = self._request(
+            'GET',
+            '/products',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('id', f'eq.{product_id}'), ('limit', '1')],
+        )
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def get_products_by_ids(self, workspace_id: str, product_ids: list[str]) -> list[dict[str, Any]]:
+        if not product_ids:
+            return []
+        ids_csv = ','.join(product_ids)
+        resp = self._request(
+            'GET',
+            '/products',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('id', f'in.({ids_csv})')],
+        )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        return resp.json()
 
     # --- Runs & Run Events ---
 
@@ -267,11 +386,17 @@ class SupabaseRepository:
         rows = resp.json()
         return rows[0] if rows else None
 
-    def list_runs(self, workspace_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    def list_runs(self, workspace_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
         resp = self._request(
             'GET',
             '/runs',
-            params=[('workspace_id', f'eq.{workspace_id}'), ('order', 'created_at.desc'), ('limit', str(limit))],
+            params=[
+                ('workspace_id', f'eq.{workspace_id}'),
+                ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
+                ('order', 'created_at.desc'),
+                ('limit', str(max(1, min(limit, 100)))),
+                ('offset', str(max(0, offset))),
+            ],
         )
         resp.raise_for_status()
         return resp.json()
@@ -337,10 +462,11 @@ class SupabaseRepository:
         resp.raise_for_status()
         return resp.json()[0]
 
-    def list_run_events(self, workspace_id: str, run_id: str) -> list[dict[str, Any]]:
-        run = self.get_run(workspace_id, run_id)
-        if not run:
-            return []
+    def list_run_events(self, workspace_id: str, run_id: str, verify_ownership: bool = True) -> list[dict[str, Any]]:
+        if verify_ownership:
+            run = self.get_run(workspace_id, run_id)
+            if not run:
+                return []
         resp = self._request(
             'GET',
             '/run_events',

@@ -1,9 +1,11 @@
-"""Structured intent interpretation using Google GenAI SDK + deterministic fallback."""
+"""Universal structured intent interpretation: deterministic fast path + Gemini + fallback."""
 from __future__ import annotations
 
 import json
 import os
 import re
+from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Literal
 
 from google import genai
@@ -11,11 +13,27 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 
+def previous_calendar_month_bounds(now: datetime | None = None) -> tuple[str, str, str]:
+    """Return (inclusive_start_iso, exclusive_end_iso, human_label) for previous calendar month in UTC."""
+    ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    first_this_month = ref.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if first_this_month.month == 1:
+        first_prev_month = first_this_month.replace(year=first_this_month.year - 1, month=12)
+    else:
+        first_prev_month = first_this_month.replace(month=first_this_month.month - 1)
+    last_day_prev = first_this_month.fromordinal(first_this_month.toordinal() - 1)
+    label = f'{first_prev_month.strftime("%Y-%m-%d")} to {last_day_prev.strftime("%Y-%m-%d")}'
+    return first_prev_month.isoformat(), first_this_month.isoformat(), label
+
+
 class IntentContextInput(BaseModel):
     current_view: str = 'overview'
     transaction_id: str | None = None
     transaction_reference: str | None = None
     loaded_transactions: bool = False
+    product_ids: list[str] = Field(default_factory=list)
+    report_date_from: str | None = None
+    report_date_to: str | None = None
 
 
 class GeminiIntentExtraction(BaseModel):
@@ -23,14 +41,24 @@ class GeminiIntentExtraction(BaseModel):
 
     objective: Literal[
         'investigate_payment',
+        'filter_payments',
         'triage_failed_payments',
+        'list_tickets',
         'monthly_report',
         'compare_products',
         'unsupported',
     ]
+    target_service: Literal['transactions', 'products', 'tickets', 'reports', 'unknown'] = 'unknown'
     target_entities: list[str] = Field(default_factory=list)
     transaction_reference: str | None = None
+    status_filter: Literal['all', 'failed', 'succeeded', 'pending', 'open', 'resolved'] | None = None
+    category: str | None = None
+    max_price_inr: int | None = None
+    sort_by: Literal['price_asc', 'price_desc', 'name'] | None = None
+    product_names: list[str] = Field(default_factory=list)
     time_range_days: int | None = None
+    use_previous_calendar_month: bool = False
+    export_csv: bool = False
     write_intent: bool = False
     required_outputs: list[str] = Field(default_factory=list)
     clarification_needed: bool = False
@@ -41,54 +69,75 @@ class StructuredIntent(BaseModel):
     raw_text: str
     objective: Literal[
         'investigate_payment',
+        'filter_payments',
         'triage_failed_payments',
+        'list_tickets',
         'monthly_report',
         'compare_products',
         'unsupported',
     ]
+    target_service: Literal['transactions', 'products', 'tickets', 'reports', 'unknown'] = 'unknown'
     target_entities: list[str] = Field(default_factory=list)
     transaction_id: str | None = None
     transaction_reference: str | None = None
+    product_ids: list[str] = Field(default_factory=list)
     filters: dict[str, Any] = Field(default_factory=dict)
     time_range_days: int | None = None
     write_intent: bool = False
     required_outputs: list[str] = Field(default_factory=list)
     clarification_needed: bool = False
+    clarification_type: Literal['transaction', 'select_products', 'general'] | None = None
     clarification_question: str | None = None
     unsupported_reason: str | None = None
     planned_placeholder: bool = False
-    parser_source: Literal['gemini', 'deterministic_fallback'] = 'deterministic_fallback'
+    parser_source: Literal['deterministic_fast_path', 'gemini', 'deterministic_fallback'] = 'deterministic_fallback'
     model_id: str | None = None
 
 
-_REF_PATTERN = re.compile(r'\b(PAY-SYN-\d+|ISO-SYN-\d+)\b', re.IGNORECASE)
-_DAYS_PATTERN = re.compile(r'\b(\d{1,3})\s*days?\b', re.IGNORECASE)
+_REF_PATTERN = re.compile(r'\b([A-Z]{2,8}-[A-Z0-9]{2,12}-\d+)\b', re.IGNORECASE)
+_DAYS_PATTERN = re.compile(r'\b(\d{1,3}|seven)\s*days?\b', re.IGNORECASE)
+_PRICE_PATTERN = re.compile(r'(?:under|below|less than|<=?)\s*[₹rs.\s]*(\d[\d,]*)', re.IGNORECASE)
+_GENAI_CLIENTS: dict[str, genai.Client] = {}
 
 
-def _try_gemini_extract(text: str, context: IntentContextInput) -> tuple[GeminiIntentExtraction | None, str | None]:
-    """Call Google GenAI SDK with structured output; never send sensitive customer/payment PII."""
-    api_key = (os.getenv('GEMINI_API_KEY') or '').strip()
-    if not api_key:
-        return None, None
-    model = (os.getenv('GEMINI_MODEL') or 'gemini-2.5-flash').strip()
+def _parse_days_match(raw: str) -> int:
+    return 7 if raw.lower() == 'seven' else int(raw)
 
-    prompt = (
-        'You are an intent classifier for a payment operations workspace.\n'
-        'Extract ONLY structured intent fields matching the JSON schema.\n'
-        'Allowed objectives:\n'
-        '- investigate_payment: inspect why a specific payment failed\n'
-        '- triage_failed_payments: find failed payments in a date range and create tickets for unresolved cases\n'
-        '- monthly_report: prepare a summary report for last month / recent period\n'
-        '- compare_products: user asks to compare products\n'
-        '- unsupported: anything outside payment operations\n'
-        'Never generate SQL, code, or action sequences.\n'
-        f'UI View: {context.current_view}; Has Selected Transaction: {bool(context.transaction_id)}; '
-        f'Reference Hint: {context.transaction_reference or "none"}.\n'
-        f'User Goal: {text}'
-    )
 
-    try:
+def _get_genai_client(api_key: str) -> genai.Client:
+    client = _GENAI_CLIENTS.get(api_key)
+    if client is None:
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=15000))
+        _GENAI_CLIENTS[api_key] = client
+    return client
+
+
+@lru_cache(maxsize=128)
+def _cached_gemini_call(
+    normalized_text: str,
+    current_view: str,
+    has_tx_ctx: bool,
+    selected_products_count: int,
+    model: str,
+    api_key: str,
+) -> str | None:
+    prompt = (
+        'You are an intent classifier for IntentOS (4 services: transactions, products, tickets, reports).\n'
+        'Extract ONLY structured intent fields matching the JSON schema.\n'
+        'Objectives:\n'
+        '- investigate_payment (transactions): inspect why a specific payment failed\n'
+        '- filter_payments (transactions): list/show payments by status or date range\n'
+        '- triage_failed_payments (tickets): create support tickets for failed payments without tickets\n'
+        '- list_tickets (tickets): show open/unresolved or all support tickets\n'
+        '- monthly_report (reports): prepare or export a report (use_previous_calendar_month=true for "last month")\n'
+        '- compare_products (products): compare 3 products, optionally filtered by category/max_price_inr/sort_by\n'
+        '- unsupported: anything outside these 4 services\n'
+        'Never generate SQL, JS, or action sequences.\n'
+        f'UI View: {current_view}; Selected Payment Context: {has_tx_ctx}; Selected Products: {selected_products_count}.\n'
+        f'User Goal: {normalized_text}'
+    )
+    try:
+        client = _get_genai_client(api_key)
         response = client.models.generate_content(
             model=model,
             contents=prompt,
@@ -98,80 +147,242 @@ def _try_gemini_extract(text: str, context: IntentContextInput) -> tuple[GeminiI
                 response_schema=GeminiIntentExtraction,
             ),
         )
-        raw_text = response.text or ''
-        parsed = GeminiIntentExtraction.model_validate(json.loads(raw_text))
-        return parsed, model
+        return response.text or None
+    except Exception:
+        return None
+
+
+def _try_gemini_extract(text: str, context: IntentContextInput) -> tuple[GeminiIntentExtraction | None, str | None]:
+    api_key = (os.getenv('GEMINI_API_KEY') or '').strip()
+    if not api_key:
+        return None, None
+    model = (os.getenv('GEMINI_MODEL') or 'gemini-2.5-flash').strip()
+    raw_text = _cached_gemini_call(
+        text.strip(),
+        context.current_view,
+        bool(context.transaction_id),
+        len(context.product_ids),
+        model,
+        api_key,
+    )
+    if not raw_text:
+        return None, model
+    try:
+        return GeminiIntentExtraction.model_validate(json.loads(raw_text)), model
     except Exception:
         return None, model
 
 
-def _deterministic_parse(text: str, context: IntentContextInput) -> dict[str, Any]:
-    """Narrow, predictable rule-based parser used when Gemini is absent, rate-limited, or fails."""
-    lower = text.strip().lower()
+def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] | None:
+    """Deterministic fast path for unambiguous requests (<1ms)."""
+    lower = text.strip().lower().rstrip('.!?')
     ref_match = _REF_PATTERN.search(text)
     days_match = _DAYS_PATTERN.search(text)
+    price_match = _PRICE_PATTERN.search(text)
 
-    if 'compare' in lower and 'product' in lower:
+    if 'laptop' in lower and 'compare' in lower:
+        max_price_minor = int(price_match.group(1).replace(',', '')) * 100 if price_match else None
         return {
             'objective': 'compare_products',
-            'target_entities': ['product'],
+            'target_service': 'products',
+            'target_entities': ['products'],
+            'filters': {
+                'category': 'Laptop',
+                **({'max_price_minor': max_price_minor} if max_price_minor else {}),
+                'sort_by': 'price_asc',
+            },
             'write_intent': False,
             'required_outputs': ['product_comparison'],
-            'clarification_needed': False,
-            'planned_placeholder': True,
-            'unsupported_reason': (
-                'Product catalog data is not implemented in this payments/tickets MVP. '
-                'Marked as a planned P1 placeholder.'
-            ),
         }
 
-    if 'report' in lower or 'last month' in lower or 'monthly' in lower or 'summary' in lower:
+    if lower in (
+        'compare these three products',
+        'compare 3 products',
+        'compare products',
+        'compare these products by price',
+        'show my selected products side by side',
+    ):
+        return {
+            'objective': 'compare_products',
+            'target_service': 'products',
+            'target_entities': ['products'],
+            'filters': {'sort_by': 'price_asc'} if 'by price' in lower else {},
+            'write_intent': False,
+            'required_outputs': ['product_comparison'],
+        }
+
+    if lower in (
+        "prepare a report using last month's data",
+        'prepare a report using last month data',
+        'prepare monthly report',
+        'generate monthly report',
+        'export this report',
+    ):
         return {
             'objective': 'monthly_report',
-            'target_entities': ['transactions', 'tickets'],
-            'filters': {'period': 'last_30_days'},
-            'time_range_days': 30,
+            'target_service': 'reports',
+            'target_entities': ['transactions', 'reports'],
+            'filters': {'period': 'previous_calendar_month', 'export_csv': 'export' in lower},
             'write_intent': False,
-            'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes'],
-            'clarification_needed': False,
+            'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
         }
 
-    if ('create' in lower or 'open' in lower or 'ticket' in lower) and (
-        'failed' in lower or 'unresolved' in lower or 'days' in lower
-    ):
-        days = int(days_match.group(1)) if days_match else 7
+    if lower in ('show unresolved support tickets', 'show open support tickets', 'show support tickets'):
+        return {
+            'objective': 'list_tickets',
+            'target_service': 'tickets',
+            'target_entities': ['tickets'],
+            'filters': {'status': 'open' if ('unresolved' in lower or 'open' in lower) else 'all'},
+            'write_intent': False,
+            'required_outputs': ['tickets_list'],
+        }
+
+    if ('create' in lower or 'open' in lower) and 'ticket' in lower and ('failed' in lower or 'without ticket' in lower):
+        days = _parse_days_match(days_match.group(1)) if days_match else 7
         return {
             'objective': 'triage_failed_payments',
+            'target_service': 'tickets',
             'target_entities': ['transactions', 'tickets'],
             'filters': {'status': 'failed', 'unresolved_only': True},
             'time_range_days': days,
             'write_intent': True,
             'required_outputs': ['failed_payments', 'created_tickets'],
-            'clarification_needed': False,
         }
 
-    if any(kw in lower for kw in ('why', 'fail', 'investigate', 'reason', 'payment', 'transaction')):
+    if lower in ('show failed payments', 'show failed payments from last week', 'show succeeded payments'):
+        status = 'succeeded' if 'succeeded' in lower else 'failed'
+        days = 7 if 'last week' in lower else None
+        return {
+            'objective': 'filter_payments',
+            'target_service': 'transactions',
+            'target_entities': ['transactions'],
+            'filters': {'status': status},
+            'time_range_days': days,
+            'write_intent': False,
+            'required_outputs': ['filtered_transactions'],
+        }
+
+    if ref_match and any(w in lower for w in ('why', 'fail', 'investigate', 'inspect', 'what happened')):
+        return {
+            'objective': 'investigate_payment',
+            'target_service': 'transactions',
+            'target_entities': ['transaction', 'ticket'],
+            'transaction_id': context.transaction_id,
+            'transaction_reference': ref_match.group(1).upper(),
+            'filters': {'status': 'failed'},
+            'write_intent': False,
+            'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
+        }
+
+    if lower in (
+        'find why this payment failed',
+        'why did this payment fail',
+        'why did this payment failed',
+        'why did this fail',
+        'what happened to this payment',
+    ):
+        return {
+            'objective': 'investigate_payment',
+            'target_service': 'transactions',
+            'target_entities': ['transaction', 'ticket'],
+            'transaction_id': context.transaction_id,
+            'transaction_reference': context.transaction_reference,
+            'filters': {'status': 'failed'},
+            'write_intent': False,
+            'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
+        }
+
+    return None
+
+
+def _deterministic_fallback_parse(text: str, context: IntentContextInput) -> dict[str, Any]:
+    lower = text.strip().lower()
+    ref_match = _REF_PATTERN.search(text)
+    days_match = _DAYS_PATTERN.search(text)
+    price_match = _PRICE_PATTERN.search(text)
+
+    if 'compare' in lower or 'product' in lower or 'laptop' in lower:
+        max_price_minor = int(price_match.group(1).replace(',', '')) * 100 if price_match else None
+        return {
+            'objective': 'compare_products',
+            'target_service': 'products',
+            'target_entities': ['products'],
+            'filters': {
+                **({'category': 'Laptop'} if 'laptop' in lower else {}),
+                **({'max_price_minor': max_price_minor} if max_price_minor else {}),
+                **({'sort_by': 'price_asc'} if 'price' in lower or max_price_minor else {}),
+            },
+            'write_intent': False,
+            'required_outputs': ['product_comparison'],
+        }
+
+    if 'report' in lower or 'last month' in lower or 'monthly' in lower or 'export' in lower:
+        return {
+            'objective': 'monthly_report',
+            'target_service': 'reports',
+            'target_entities': ['transactions', 'reports'],
+            'filters': {'period': 'previous_calendar_month', 'export_csv': 'export' in lower},
+            'write_intent': False,
+            'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
+        }
+
+    if ('create' in lower or 'open' in lower) and 'ticket' in lower:
+        days = _parse_days_match(days_match.group(1)) if days_match else 7
+        return {
+            'objective': 'triage_failed_payments',
+            'target_service': 'tickets',
+            'target_entities': ['transactions', 'tickets'],
+            'filters': {'status': 'failed', 'unresolved_only': True},
+            'time_range_days': days,
+            'write_intent': True,
+            'required_outputs': ['failed_payments', 'created_tickets'],
+        }
+
+    if 'ticket' in lower or 'support' in lower:
+        return {
+            'objective': 'list_tickets',
+            'target_service': 'tickets',
+            'target_entities': ['tickets'],
+            'filters': {'status': 'open' if ('unresolved' in lower or 'open' in lower) else 'all'},
+            'write_intent': False,
+            'required_outputs': ['tickets_list'],
+        }
+
+    if ('show' in lower or 'list' in lower) and ('payment' in lower or 'transaction' in lower):
+        status = 'failed' if 'failed' in lower else ('succeeded' if 'succeeded' in lower else 'all')
+        days = 7 if 'last week' in lower else (_parse_days_match(days_match.group(1)) if days_match else None)
+        return {
+            'objective': 'filter_payments',
+            'target_service': 'transactions',
+            'target_entities': ['transactions'],
+            'filters': {'status': status},
+            'time_range_days': days,
+            'write_intent': False,
+            'required_outputs': ['filtered_transactions'],
+        }
+
+    if any(kw in lower for kw in ('why', 'fail', 'investigate', 'reason', 'payment', 'transaction', 'happened')):
         tx_ref = ref_match.group(1).upper() if ref_match else context.transaction_reference
         return {
             'objective': 'investigate_payment',
+            'target_service': 'transactions',
             'target_entities': ['transaction', 'ticket'],
             'transaction_id': context.transaction_id,
             'transaction_reference': tx_ref,
             'filters': {'status': 'failed'},
             'write_intent': False,
             'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
-            'clarification_needed': False,
         }
 
     return {
         'objective': 'unsupported',
+        'target_service': 'unknown',
         'target_entities': [],
         'write_intent': False,
         'required_outputs': [],
-        'clarification_needed': False,
         'unsupported_reason': (
-            'Unsupported intent for the payments & tickets domain. Try investigating a failed payment, '
-            'triaging failed payments from the last 7 days, or preparing a monthly report.'
+            'Unsupported intent. Try investigating a failed payment, filtering payments, comparing 3 products, '
+            'preparing last month’s report, or creating support tickets for unresolved failed payments.'
         ),
     }
 
@@ -182,45 +393,76 @@ def interpret_intent(
     repo: Any,
     workspace_id: str,
 ) -> StructuredIntent:
-    """Interpret user objective via Gemini (when configured) or deterministic fallback, then validate against DB."""
+    """Interpret user objective via fast path or Gemini, then validate entities against DB."""
     cleaned = text.strip()
     if not cleaned:
         return StructuredIntent(
             raw_text=text,
             objective='unsupported',
             clarification_needed=True,
-            clarification_question='Please enter a goal, such as investigating a failed payment or triaging recent failures.',
+            clarification_type='general',
+            clarification_question='Please enter a goal across Payments, Products, Support, or Reports.',
         )
 
-    gemini_parsed, model_id = _try_gemini_extract(cleaned, context)
-    parser_source: Literal['gemini', 'deterministic_fallback'] = 'deterministic_fallback'
-    candidate = _deterministic_parse(cleaned, context)
+    fast = _fast_path_parse(cleaned, context)
+    model_id: str | None = None
+    parser_source: Literal['deterministic_fast_path', 'gemini', 'deterministic_fallback']
 
-    if gemini_parsed is not None:
-        parser_source = 'gemini'
-        candidate = {
-            'objective': gemini_parsed.objective,
-            'target_entities': gemini_parsed.target_entities,
-            'transaction_id': context.transaction_id,
-            'transaction_reference': gemini_parsed.transaction_reference or context.transaction_reference,
-            'filters': {},
-            'time_range_days': gemini_parsed.time_range_days,
-            'write_intent': gemini_parsed.write_intent,
-            'required_outputs': gemini_parsed.required_outputs,
-            'clarification_needed': gemini_parsed.clarification_needed,
-            'clarification_question': gemini_parsed.clarification_question,
-            'unsupported_reason': (
-                'Unsupported intent for the payments & tickets domain.'
-                if gemini_parsed.objective == 'unsupported'
-                else None
-            ),
-        }
+    if fast is not None:
+        candidate = fast
+        parser_source = 'deterministic_fast_path'
+    else:
+        gemini_parsed, model_id = _try_gemini_extract(cleaned, context)
+        if gemini_parsed is not None:
+            parser_source = 'gemini'
+            filters: dict[str, Any] = {}
+            if gemini_parsed.status_filter:
+                filters['status'] = gemini_parsed.status_filter
+            if gemini_parsed.category:
+                filters['category'] = gemini_parsed.category
+            if gemini_parsed.max_price_inr:
+                filters['max_price_minor'] = gemini_parsed.max_price_inr * 100
+            if gemini_parsed.sort_by:
+                filters['sort_by'] = gemini_parsed.sort_by
+            if gemini_parsed.use_previous_calendar_month:
+                filters['period'] = 'previous_calendar_month'
+            if gemini_parsed.export_csv:
+                filters['export_csv'] = True
+            candidate = {
+                'objective': gemini_parsed.objective,
+                'target_service': gemini_parsed.target_service,
+                'target_entities': gemini_parsed.target_entities,
+                'transaction_id': context.transaction_id if gemini_parsed.objective == 'investigate_payment' else None,
+                'transaction_reference': gemini_parsed.transaction_reference or (context.transaction_reference if gemini_parsed.objective == 'investigate_payment' else None),
+                'product_names': gemini_parsed.product_names,
+                'filters': filters,
+                'time_range_days': gemini_parsed.time_range_days,
+                'write_intent': gemini_parsed.write_intent,
+                'required_outputs': gemini_parsed.required_outputs,
+                'clarification_needed': gemini_parsed.clarification_needed,
+                'clarification_question': gemini_parsed.clarification_question,
+                'unsupported_reason': (
+                    'Unsupported intent for the IntentOS services.'
+                    if gemini_parsed.objective == 'unsupported'
+                    else None
+                ),
+            }
+        else:
+            parser_source = 'deterministic_fallback'
+            candidate = _deterministic_fallback_parse(cleaned, context)
 
-    # Server-side entity normalization & DB validation
-    tx_id = candidate.get('transaction_id') or context.transaction_id
-    tx_ref = candidate.get('transaction_reference') or context.transaction_reference
+    # --- Entity & date normalization (scoped strictly to target service) ---
+    obj = candidate['objective']
 
-    if candidate['objective'] == 'investigate_payment':
+    if obj == 'investigate_payment':
+        explicit_ref_match = _REF_PATTERN.search(cleaned)
+        explicit_ref = explicit_ref_match.group(1).upper() if explicit_ref_match else None
+        if explicit_ref:
+            tx_id = None
+            tx_ref = explicit_ref
+        else:
+            tx_id = candidate.get('transaction_id') or context.transaction_id
+            tx_ref = candidate.get('transaction_reference') or context.transaction_reference
         tx_row = None
         if tx_id:
             tx_row = repo.get_transaction(workspace_id, tx_id)
@@ -229,11 +471,12 @@ def interpret_intent(
 
         if tx_row is None:
             candidate['clarification_needed'] = True
+            candidate['clarification_type'] = 'transaction'
             candidate['clarification_question'] = (
-                'That payment ID or reference was not found in your authorized workspace. '
-                'Select a failed payment from Transactions or include a valid reference (e.g. PAY-SYN-1001).'
+                'That payment reference was not found in your authorized workspace. '
+                'Select a payment in Transactions or include a valid reference (e.g. PAY-SYN-1001).'
                 if (tx_id or tx_ref)
-                else 'Which payment should I inspect? Open a payment in Transactions or include a reference like PAY-SYN-1001.'
+                else 'Which payment should I inspect? Select one in Transactions or include a reference like PAY-SYN-1001.'
             )
             candidate['transaction_id'] = None
             candidate['transaction_reference'] = None
@@ -241,21 +484,72 @@ def interpret_intent(
             candidate['transaction_id'] = tx_row['id']
             candidate['transaction_reference'] = tx_row['reference']
             candidate['clarification_needed'] = False
+            candidate['clarification_type'] = None
             candidate['clarification_question'] = None
+    else:
+        # Never leak selected payment context into non-payment objectives
+        candidate['transaction_id'] = None
+        candidate['transaction_reference'] = None
 
-    if candidate['objective'] == 'triage_failed_payments' and not candidate.get('time_range_days'):
+    if obj == 'triage_failed_payments' and not candidate.get('time_range_days'):
         candidate['time_range_days'] = 7
 
-    if candidate['objective'] == 'monthly_report' and not candidate.get('time_range_days'):
-        candidate['time_range_days'] = 30
+    if obj == 'monthly_report':
+        filters = dict(candidate.get('filters') or {})
+        if context.report_date_from and context.report_date_to and 'export' in cleaned.lower():
+            filters['date_from'] = context.report_date_from
+            filters['date_to'] = context.report_date_to
+            filters['period_label'] = f'{context.report_date_from[:10]} to {context.report_date_to[:10]}'
+        else:
+            start_iso, end_iso, label = previous_calendar_month_bounds()
+            filters['date_from'] = start_iso
+            filters['date_to'] = end_iso
+            filters['period_label'] = label
+            filters['period'] = 'previous_calendar_month'
+        candidate['filters'] = filters
 
-    if candidate['objective'] == 'compare_products':
-        candidate['planned_placeholder'] = True
-        candidate['write_intent'] = False
-        candidate['unsupported_reason'] = (
-            'Product comparison is a planned P1 placeholder and is not backed by product data yet.'
-        )
+    if obj == 'compare_products':
+        filters = dict(candidate.get('filters') or {})
+        selected_ids = list(dict.fromkeys(context.product_ids))
 
+        if filters.get('category') or filters.get('max_price_minor'):
+            matched = repo.list_products(
+                workspace_id,
+                category=filters.get('category'),
+                max_price_minor=filters.get('max_price_minor'),
+                sort_by=filters.get('sort_by') or 'price_asc',
+                limit=10,
+            )
+            selected_ids = [p['id'] for p in matched[:3]]
+            if len(selected_ids) < 3:
+                candidate['clarification_needed'] = True
+                candidate['clarification_type'] = 'select_products'
+                candidate['clarification_question'] = (
+                    f'Found only {len(selected_ids)} matching product(s). Please select 3 products to compare.'
+                )
+        elif not selected_ids:
+            all_products = repo.list_products(workspace_id, limit=100)
+            lower = cleaned.lower()
+            named = [n.lower() for n in candidate.get('product_names') or []]
+            for p in all_products:
+                if p['name'].lower() in lower or p['sku'].lower() in lower or any(n in p['name'].lower() for n in named):
+                    selected_ids.append(p['id'])
+
+        if len(selected_ids) != 3:
+            candidate['clarification_needed'] = True
+            candidate['clarification_type'] = 'select_products'
+            candidate['clarification_question'] = (
+                candidate.get('clarification_question')
+                or f'Select 3 products from the Products catalogue to compare ({len(selected_ids)} selected).'
+            )
+            candidate['product_ids'] = selected_ids
+        else:
+            candidate['product_ids'] = selected_ids
+            candidate['clarification_needed'] = False
+            candidate['clarification_type'] = None
+            candidate['clarification_question'] = None
+
+    candidate.pop('product_names', None)
     candidate['raw_text'] = cleaned
     candidate['parser_source'] = parser_source
     candidate['model_id'] = model_id if parser_source == 'gemini' else None

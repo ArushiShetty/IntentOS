@@ -1,22 +1,21 @@
 import { useEffect, useState } from 'react';
 
 import { api } from '../api';
+import { saveStoredSession, signInWithSupabasePassword } from '../authSession';
 import type { DemoUser } from '../types';
 import { BrandMark } from './BrandMark';
 
 interface AuthGateProps {
-  onAuthenticated: (token: string) => void;
+  onAuthenticated: () => void;
+  onNavigateHome: () => void;
 }
 
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '');
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '';
-
-export function AuthGate({ onAuthenticated }: AuthGateProps) {
+export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
   const [devAuthEnabled, setDevAuthEnabled] = useState(false);
   const [users, setUsers] = useState<DemoUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [signingInId, setSigningInId] = useState<string | null>(null);
-  const [email, setEmail] = useState('operator@intentos.local');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,38 +45,24 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     setError(null);
     try {
       const res = await api.devLogin(user.id, user.workspace_id);
-      onAuthenticated(res.access_token);
+      saveStoredSession({ access_token: res.access_token, auth_mode: 'dev' });
+      onAuthenticated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed');
+      setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
       setSigningInId(null);
     }
   }
 
-  async function handleSupabaseSignIn(e: React.FormEvent) {
+  async function handlePasswordSignIn(e: React.FormEvent) {
     e.preventDefault();
-    if (!SUPABASE_URL || !SUPABASE_KEY) {
-      setError('Frontend Supabase environment variables are not configured.');
-      return;
-    }
     setSubmitting(true);
     setError(null);
     try {
-      const resp = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_KEY,
-        },
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      const payload = (await resp.json()) as { access_token?: string; error_description?: string; msg?: string };
-      if (!resp.ok || !payload.access_token) {
-        throw new Error(payload.error_description || payload.msg || 'Invalid email or password.');
-      }
-      onAuthenticated(payload.access_token);
+      await signInWithSupabasePassword(email, password);
+      onAuthenticated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Supabase authentication failed.');
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -87,9 +72,17 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     <div className="auth-shell">
       <div className="auth-card">
         <div className="auth-header">
-          <BrandMark variant="flat" size={34} />
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigateHome();
+            }}
+          >
+            <BrandMark variant="flat" size={34} />
+          </a>
           <div>
-            <p className="eyebrow">INTENTOS / WORKSPACE ACCESS</p>
+            <p className="eyebrow">WORKSPACE ACCESS</p>
             <h1>Sign in to IntentOS</h1>
           </div>
         </div>
@@ -101,12 +94,11 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         )}
 
         {loading ? (
-          <p className="muted-copy">Checking authentication configuration…</p>
+          <p className="muted-copy">Preparing sign-in…</p>
         ) : devAuthEnabled ? (
           <>
             <p className="muted-copy">
-              Dev-fallback session authentication is active. Select a synthetic role below — the backend issues a
-              signed token and enforces RBAC and workspace isolation on every request.
+              Local development sign-in is active. Select a workspace role to continue.
             </p>
             <div className="demo-user-grid">
               {users.map((user) => (
@@ -128,18 +120,19 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             </div>
           </>
         ) : (
-          <form onSubmit={handleSupabaseSignIn} className="stack-form">
+          <form onSubmit={handlePasswordSignIn} className="stack-form">
             <p className="muted-copy">
-              Sign in with your Supabase Auth credentials. Workspace role and permissions are verified server-side
-              from PostgreSQL memberships.
+              Enter your workspace email and password to continue.
             </p>
             <label className="field-label" htmlFor="auth-email">
-              Email
+              Email address
             </label>
             <input
               id="auth-email"
               type="email"
               className="input"
+              autoComplete="email"
+              placeholder="you@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -151,29 +144,23 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               id="auth-password"
               type="password"
               className="input"
+              autoComplete="current-password"
+              placeholder="Enter your password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
             />
-            <div className="chip-row">
-              {['admin@intentos.local', 'operator@intentos.local', 'viewer@intentos.local', 'isolated@intentos.local'].map(
-                (demoEmail) => (
-                  <button
-                    key={demoEmail}
-                    type="button"
-                    className="chip"
-                    onClick={() => setEmail(demoEmail)}
-                  >
-                    {demoEmail}
-                  </button>
-                ),
-              )}
-            </div>
             <button type="submit" className="btn-primary" disabled={submitting}>
-              {submitting ? 'Signing in…' : 'Sign in with Supabase'}
+              {submitting ? 'Signing in…' : 'Sign in'}
             </button>
           </form>
         )}
+
+        <div style={{ marginTop: 18 }}>
+          <button type="button" className="btn-link" onClick={onNavigateHome}>
+            ← Back to homepage
+          </button>
+        </div>
       </div>
     </div>
   );

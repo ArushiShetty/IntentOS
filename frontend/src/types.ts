@@ -1,6 +1,6 @@
 export type Role = 'admin' | 'operator' | 'viewer';
 
-export type NavTab = 'overview' | 'intent' | 'transactions' | 'tickets' | 'history';
+export type NavTab = 'overview' | 'intent' | 'products' | 'transactions' | 'tickets' | 'reports' | 'history';
 
 export interface DemoUser {
   id: string;
@@ -53,11 +53,53 @@ export interface Ticket {
   failure_code?: string | null;
 }
 
+export interface Product {
+  id: string;
+  workspace_id: string;
+  sku: string;
+  name: string;
+  category: string;
+  monthly_price_minor: number;
+  currency: string;
+  availability: 'in_stock' | 'limited' | 'preorder';
+  stock_quantity: number;
+  description: string;
+  specs: Record<string, unknown>;
+  settlement_sla_hours: number;
+  transaction_fee_bps: number;
+  supported_rails: string;
+  fraud_shield_included: boolean;
+}
+
+export interface MonthlyReport {
+  date_from: string;
+  date_to: string;
+  period_label: string;
+  total_transactions: number;
+  total_amount_minor: number;
+  succeeded_amount_minor: number;
+  failed_amount_minor: number;
+  currency: string;
+  status_breakdown: Record<string, number>;
+  failure_codes: Record<string, number>;
+  csv_path?: string;
+}
+
+export interface ProductFilters {
+  category: string;
+  maxPriceInr: string;
+  sortBy: 'price_asc' | 'price_desc' | 'name';
+  search: string;
+}
+
 export interface IntentContext {
   current_view: string;
   transaction_id?: string | null;
   transaction_reference?: string | null;
   loaded_transactions?: boolean;
+  product_ids?: string[];
+  report_date_from?: string;
+  report_date_to?: string;
 }
 
 export interface StructuredIntent {
@@ -71,21 +113,49 @@ export interface StructuredIntent {
   target_entities: string[];
   transaction_id: string | null;
   transaction_reference: string | null;
+  product_ids: string[];
   filters: Record<string, unknown>;
   time_range_days: number | null;
   write_intent: boolean;
   required_outputs: string[];
   clarification_needed: boolean;
+  clarification_type?: 'transaction' | 'select_products' | 'general' | null;
   clarification_question: string | null;
   unsupported_reason: string | null;
   planned_placeholder: boolean;
-  parser_source: 'gemini' | 'deterministic_fallback';
+  parser_source: 'deterministic_fast_path' | 'gemini' | 'deterministic_fallback';
   model_id?: string | null;
+}
+
+export type ActionCategory = 'ui' | 'data' | 'business';
+
+export type UiActionType =
+  | 'NAVIGATE_TO_SERVICE'
+  | 'SET_TRANSACTION_FILTERS'
+  | 'SELECT_TRANSACTION'
+  | 'OPEN_TRANSACTION_DETAIL'
+  | 'SET_PRODUCT_FILTERS'
+  | 'SELECT_PRODUCTS'
+  | 'OPEN_COMPARISON'
+  | 'SET_REPORT_DATE_RANGE'
+  | 'OPEN_REPORT'
+  | 'OPEN_SUPPORT'
+  | 'SELECT_TICKETS';
+
+export interface UiActionCommand {
+  type: UiActionType;
+  params: Record<string, unknown>;
+}
+
+export interface TransactionFilters {
+  status: 'all' | 'failed' | 'succeeded' | 'pending';
+  search: string;
 }
 
 export interface PlanStep {
   name: string;
   label: string;
+  action_type?: ActionCategory;
   cost: number;
   roles: Role[];
   requires: string[];
@@ -94,8 +164,17 @@ export interface PlanStep {
   verification: string;
 }
 
+export interface ProposedTarget {
+  id: string;
+  reference: string;
+  customer_label: string;
+  amount_minor: number;
+  currency: string;
+  failure_code: string | null;
+}
+
 export interface WorkflowPlan {
-  status: 'planned' | 'blocked_permission' | 'unsupported' | 'clarification_required' | 'no_path';
+  status: 'planned' | 'blocked_permission' | 'unsupported' | 'clarification_required' | 'no_path' | 'no_op_satisfied';
   reason: string | null;
   initial_facts: string[];
   goal_facts: string[];
@@ -103,6 +182,12 @@ export interface WorkflowPlan {
   total_cost: number;
   requires_approval: boolean;
   target_transaction_ids: string[];
+  proposed_targets?: ProposedTarget[];
+  excluded_summary?: {
+    total_failed_in_range?: number;
+    already_have_ticket?: number;
+    eligible_without_ticket?: number;
+  };
 }
 
 export interface RunRecord {
@@ -113,12 +198,12 @@ export interface RunRecord {
   actor_email?: string;
   intent: StructuredIntent;
   plan: WorkflowPlan;
-  plan_hash: string;
+  plan_hash?: string;
   status: 'planned' | 'approved' | 'running' | 'completed' | 'failed' | 'blocked' | 'cancelled';
-  approved_by: string | null;
-  approved_at: string | null;
-  expires_at: string | null;
-  result: Record<string, unknown>;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  expires_at?: string | null;
+  result?: Record<string, unknown>;
   created_at: string;
 }
 

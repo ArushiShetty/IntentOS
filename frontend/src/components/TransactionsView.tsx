@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react';
 
 import { api } from '../api';
-import type { Role, Transaction } from '../types';
+import type { Role, Transaction, TransactionFilters } from '../types';
 
 interface TransactionsViewProps {
-  token: string;
   role: Role;
   transactions: Transaction[];
-  onRefresh: () => Promise<void>;
+  selectedTransaction: Transaction | null;
+  detailOpen: boolean;
+  filters: TransactionFilters;
+  onFiltersChange: (next: TransactionFilters) => void;
+  onSelectTransaction: (tx: Transaction | null, openDetail: boolean) => void;
+  onTicketCreated: () => Promise<void>;
   onInvestigateWithIntent: (tx: Transaction) => void;
 }
 
@@ -16,56 +20,58 @@ function formatAmount(minor: number, currency: string): string {
 }
 
 export function TransactionsView({
-  token,
   role,
   transactions,
-  onRefresh,
+  selectedTransaction,
+  detailOpen,
+  filters,
+  onFiltersChange,
+  onSelectTransaction,
+  onTicketCreated,
   onInvestigateWithIntent,
 }: TransactionsViewProps) {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'failed' | 'succeeded' | 'pending'>('all');
-  const [search, setSearch] = useState('');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [summary, setSummary] = useState('');
   const [creating, setCreating] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
 
   const filtered = useMemo(() => {
     return transactions.filter((tx) => {
-      if (statusFilter !== 'all' && tx.status !== statusFilter) return false;
-      if (search.trim()) {
-        const q = search.trim().toLowerCase();
+      if (filters.status !== 'all' && tx.status !== filters.status) return false;
+      if (filters.search.trim()) {
+        const q = filters.search.trim().toLowerCase();
         const hay = `${tx.reference} ${tx.customer_label} ${tx.failure_code || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [transactions, statusFilter, search]);
+  }, [transactions, filters]);
 
-  const selected = useMemo(
-    () => transactions.find((t) => t.id === selectedId) ?? null,
-    [transactions, selectedId],
-  );
+  const activeTx = useMemo(() => {
+    if (!selectedTransaction) return null;
+    return transactions.find((t) => t.id === selectedTransaction.id) ?? selectedTransaction;
+  }, [transactions, selectedTransaction]);
 
   const canWrite = role === 'operator' || role === 'admin';
 
-  function selectTransaction(tx: Transaction) {
-    setSelectedId(tx.id);
+  function handleRowClick(tx: Transaction) {
+    onSelectTransaction(tx, true);
     setSummary(`Investigate ${tx.reference} (${tx.failure_code || tx.status})`);
     setFeedback(null);
   }
 
   async function handleCreateTicket(e: React.FormEvent) {
     e.preventDefault();
-    if (!selected) return;
+    if (!activeTx) return;
     setCreating(true);
     setFeedback(null);
     try {
-      const res = await api.createTicket(token, selected.id, summary);
+      const ticketSummary = summary.trim() || `Investigate ${activeTx.reference} (${activeTx.failure_code || activeTx.status})`;
+      await api.createTicket(undefined, activeTx.id, ticketSummary);
       setFeedback({
         kind: 'success',
-        text: `Ticket ${res.ticket.id.slice(0, 8)} created and verified in database.`,
+        text: `Support ticket created and verified for ${activeTx.reference}.`,
       });
-      await onRefresh();
+      await onTicketCreated();
     } catch (err) {
       setFeedback({
         kind: 'danger',
@@ -78,13 +84,13 @@ export function TransactionsView({
 
   return (
     <div className="split-layout">
-      <section className="panel">
+      <section className="panel compact-panel">
         <div className="panel-head">
           <div>
-            <p className="eyebrow">MANUAL BASELINE / TRANSACTIONS</p>
-            <h2>Synthetic Payment Ledger</h2>
+            <p className="eyebrow">PAYMENTS SERVICE</p>
+            <h2>Transactions</h2>
           </div>
-          <span className="badge neutral">{filtered.length} shown · synthetic data</span>
+          <span className="badge neutral">{filtered.length} shown · synthetic records</span>
         </div>
 
         <div className="toolbar">
@@ -93,8 +99,8 @@ export function TransactionsView({
               <button
                 key={tab}
                 type="button"
-                className={statusFilter === tab ? 'pill active' : 'pill'}
-                onClick={() => setStatusFilter(tab)}
+                className={filters.status === tab ? 'pill active' : 'pill'}
+                onClick={() => onFiltersChange({ ...filters, status: tab })}
               >
                 {tab}
               </button>
@@ -103,9 +109,9 @@ export function TransactionsView({
           <input
             type="search"
             className="input"
-            placeholder="Search reference, merchant, failure code…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search reference, merchant, failure reason…"
+            value={filters.search}
+            onChange={(e) => onFiltersChange({ ...filters, search: e.target.value })}
             aria-label="Search transactions"
           />
         </div>
@@ -115,10 +121,10 @@ export function TransactionsView({
             <thead>
               <tr>
                 <th>Reference</th>
-                <th>Merchant (Synthetic)</th>
+                <th>Merchant</th>
                 <th>Amount</th>
                 <th>Status</th>
-                <th>Failure Code</th>
+                <th>Failure Reason</th>
                 <th>Ticket</th>
               </tr>
             </thead>
@@ -126,8 +132,9 @@ export function TransactionsView({
               {filtered.map((tx) => (
                 <tr
                   key={tx.id}
-                  className={tx.id === selectedId ? 'selected-row' : undefined}
-                  onClick={() => selectTransaction(tx)}
+                  data-testid={`tx-row-${tx.reference}`}
+                  className={activeTx?.id === tx.id ? 'selected-row' : undefined}
+                  onClick={() => handleRowClick(tx)}
                 >
                   <td className="mono">{tx.reference}</td>
                   <td>{tx.customer_label}</td>
@@ -157,57 +164,77 @@ export function TransactionsView({
         </div>
       </section>
 
-      <aside className="panel drawer-panel" aria-label="Transaction detail">
-        <p className="eyebrow">TRANSACTION DETAIL</p>
-        {!selected ? (
-          <p className="muted-copy">Select any row from the ledger to inspect failure details or open a ticket.</p>
+      <aside
+        className="panel compact-panel drawer-panel"
+        aria-label="Transaction detail"
+        data-testid="transaction-detail-panel"
+      >
+        <div className="panel-head" style={{ marginBottom: 10 }}>
+          <p className="eyebrow">PAYMENT DETAIL</p>
+          {detailOpen && activeTx && (
+            <button
+              type="button"
+              className="btn-link"
+              onClick={() => onSelectTransaction(activeTx, false)}
+            >
+              Close
+            </button>
+          )}
+        </div>
+
+        {!detailOpen || !activeTx ? (
+          <p className="muted-copy">Select any row to inspect failure details or create a support ticket.</p>
         ) : (
           <div className="detail-stack">
             <div className="detail-top">
-              <h3 className="mono">{selected.reference}</h3>
-              <span className={`badge status-${selected.status}`}>{selected.status}</span>
+              <h3 className="mono">{activeTx.reference}</h3>
+              <span className={`badge status-${activeTx.status}`}>{activeTx.status}</span>
             </div>
-            <p className="muted-copy">{selected.customer_label}</p>
+            <p className="muted-copy">{activeTx.customer_label}</p>
             <dl className="kv-list">
               <div>
                 <dt>Amount</dt>
-                <dd className="mono">{formatAmount(selected.amount_minor, selected.currency)}</dd>
+                <dd className="mono">{formatAmount(activeTx.amount_minor, activeTx.currency)}</dd>
               </div>
               <div>
-                <dt>Failure Code</dt>
-                <dd className="mono">{selected.failure_code || 'None'}</dd>
+                <dt>Failure Reason</dt>
+                <dd className="mono">{activeTx.failure_code || 'None'}</dd>
               </div>
               <div>
                 <dt>Failure Detail</dt>
-                <dd>{selected.failure_detail || 'No failure reported.'}</dd>
+                <dd>{activeTx.failure_detail || 'No failure reported.'}</dd>
               </div>
               <div>
-                <dt>Existing Ticket</dt>
-                <dd>{selected.ticket_id ? `Present (${selected.ticket_status})` : 'No ticket'}</dd>
+                <dt>Related Support Ticket</dt>
+                <dd>
+                  {activeTx.ticket_id
+                    ? `${activeTx.ticket_status || 'open'}${activeTx.ticket_summary ? ` — ${activeTx.ticket_summary}` : ''}`
+                    : 'No support ticket opened yet'}
+                </dd>
               </div>
             </dl>
 
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => onInvestigateWithIntent(selected)}
+              onClick={() => onInvestigateWithIntent(activeTx)}
             >
-              Investigate in Intent Studio ↗
+              Open in Intent Studio ↗
             </button>
 
             <hr className="divider" />
 
-            <h4>Manual Support Ticket</h4>
+            <h4>Create Support Ticket</h4>
             {!canWrite && (
               <div className="alert-banner gate">
-                Role <strong>{role}</strong> is read-only. Ticket creation is disabled in UI and blocked on server.
+                Your <strong>{role}</strong> role is read-only. Ticket creation is restricted to operators and admins.
               </div>
             )}
-            {selected.status !== 'failed' ? (
+            {activeTx.status !== 'failed' ? (
               <p className="muted-copy">Tickets can only be opened for failed transactions.</p>
-            ) : selected.ticket_id ? (
+            ) : activeTx.ticket_id ? (
               <div className="alert-banner neutral">
-                Ticket already exists for {selected.reference} (duplicate creation blocked).
+                A support ticket already exists for {activeTx.reference}.
               </div>
             ) : (
               <form onSubmit={handleCreateTicket} className="stack-form">
@@ -218,7 +245,7 @@ export function TransactionsView({
                   id="ticket-summary"
                   className="input"
                   rows={3}
-                  value={summary}
+                  value={summary || `Investigate ${activeTx.reference} (${activeTx.failure_code || activeTx.status})`}
                   onChange={(e) => setSummary(e.target.value)}
                   disabled={!canWrite || creating}
                   required

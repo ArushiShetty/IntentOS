@@ -1,100 +1,252 @@
-import { motion, useReducedMotion } from 'motion/react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { ArrowRight, FileBarChart, Package, Shield, Ticket, Wallet } from 'lucide-react';
 
-import { BrandMark } from './BrandMark';
+import { Logo } from '../ui/Logo';
+import { Reveal } from '../ui/Reveal';
+
+const OrbitalSculpture = lazy(() =>
+  import('../sculpture/OrbitalSculpture').then((m) => ({ default: m.OrbitalSculpture })),
+);
 
 interface LandingPageProps {
   isSignedIn: boolean;
   onNavigate: (path: string) => void;
 }
 
+const PROCESS = [
+  ['Understand', 'Read the objective against the current view, selected records, and authenticated role.'],
+  ['Plan', 'Compute the shortest valid workflow on the registered action graph using nonnegative action costs.'],
+  ['Authorize', 'Always enforce permissions. Only human approval is skipped for permitted read-only paths; writes wait for exact-scope confirmation.'],
+  ['Execute', 'Update real application state — routes, filters, selections, and authorized backend mutations.'],
+  ['Verify', 'Confirm both database state and visible client UI state independently before completing.'],
+] as const;
+
 export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
-  const shouldReduceMotion = useReducedMotion();
+  const [stuck, setStuck] = useState(false);
+  const [converge, setConverge] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setStuck(window.scrollY > 8);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+
+  const enter = () => {
+    setConverge(true);
+    window.setTimeout(() => {
+      onNavigate(isSignedIn ? '/app/overview' : '/login');
+    }, 520);
+  };
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <a
-          href="/"
-          className="brand"
-          onClick={(e) => {
-            e.preventDefault();
-            onNavigate('/');
-          }}
-        >
-          <BrandMark variant="flat" size={28} />
-          <span>IntentOS</span>
-        </a>
+    <div className="landing">
+      <a className="skip-link" href="#problem">
+        Skip to content
+      </a>
 
-        <div className="topbar-right">
-          {isSignedIn ? (
-            <button type="button" className="btn-primary" onClick={() => onNavigate('/app/intent')}>
-              Open Workspace ↗
-            </button>
-          ) : (
-            <button type="button" className="btn-primary" onClick={() => onNavigate('/login')}>
-              Sign in
-            </button>
-          )}
-        </div>
+      <header className={`landing-nav ${stuck ? 'is-stuck' : ''}`}>
+        <Logo onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} />
+        <nav>
+          <button type="button" onClick={() => go('problem')}>
+            Why
+          </button>
+          <button type="button" onClick={() => go('how')}>
+            How it works
+          </button>
+          <button type="button" onClick={() => go('capabilities')}>
+            Services &amp; Trust
+          </button>
+          <button type="button" onClick={() => onNavigate(isSignedIn ? '/app/overview' : '/login')}>
+            {isSignedIn ? 'Workspace' : 'Sign in'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onMouseEnter={() => setConverge(true)}
+            onMouseLeave={() => setConverge(false)}
+            onFocus={() => setConverge(true)}
+            onBlur={() => setConverge(false)}
+            onClick={enter}
+          >
+            Enter IntentOS
+          </button>
+        </nav>
       </header>
 
-      <main className="main-wrap">
-        <section className="hero-panel">
-          <div>
-            <p className="eyebrow">INTENT-NATIVE OPERATIONS</p>
-            <h1>
-              Your goals.
-              <br />
-              Not menus.
-            </h1>
-            <p className="lead">
-              State what needs to happen across payment operations, support triage, reporting, and product
-              comparisons. IntentOS plans the shortest verified path, enforces role permissions, and
-              confirms every outcome.
-            </p>
-            <div className="action-bar">
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => onNavigate(isSignedIn ? '/app/intent' : '/login')}
-              >
-                {isSignedIn ? 'Launch Intent Studio ↗' : 'Sign in to Workspace ↗'}
-              </button>
-            </div>
+      <section className="hero">
+        <div>
+          <p className="eyebrow">Intent-native navigation</p>
+          <h1>
+            <span>The web,</span>
+            <span>on your terms.</span>
+          </h1>
+          <p className="tagline">Your goals. Not menus.</p>
+          <p className="lede">
+            Describe what you want to accomplish. IntentOS finds the shortest valid workflow and makes it happen.
+          </p>
+          <div className="hero-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onMouseEnter={() => setConverge(true)}
+              onMouseLeave={() => setConverge(false)}
+              onFocus={() => setConverge(true)}
+              onBlur={() => setConverge(false)}
+              onClick={enter}
+            >
+              Enter IntentOS <ArrowRight size={16} />
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => go('how')}>
+              See how it works
+            </button>
           </div>
+        </div>
+        <Suspense fallback={<div className="sculpture-stage" aria-hidden="true" />}>
+          <OrbitalSculpture converge={converge} />
+        </Suspense>
+      </section>
 
-          <motion.div
-            className="hero-mark-wrap"
-            animate={shouldReduceMotion ? {} : { y: [0, -6, 0] }}
-            transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
-          >
-            <BrandMark variant="chrome" size={180} />
-          </motion.div>
-        </section>
+      <Reveal className="section" id="problem">
+        <h2>The web makes you find your way.</h2>
+        <p className="sub">
+          Traditional navigation forces operators through a chain of menus. IntentOS collapses those hops into one stated objective.
+        </p>
+        <div className="path-grid">
+          <div className="path-col">
+            <p className="eyebrow">Traditional</p>
+            <ol>
+              {['Menu', 'Page', 'Search', 'Filter', 'Select', 'Action'].map((s, i) => (
+                <li key={s} style={{ animationDelay: `${i * 70}ms` }}>
+                  <span className="step-index">0{i + 1}</span>
+                  <b>{s}</b>
+                  {i < 5 && (
+                    <span className="path-arrow" aria-hidden="true">
+                      →
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </div>
+          <div className="path-vs">VS</div>
+          <div className="path-col intent-path">
+            <p className="eyebrow">IntentOS</p>
+            <ol>
+              {['Objective', 'Optimized workflow', 'Verified outcome'].map((s, i) => (
+                <li key={s} style={{ animationDelay: `${i * 90}ms` }}>
+                  <span className="step-index">0{i + 1}</span>
+                  <b>{s}</b>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+        <div className="converge-viz" aria-hidden="true">
+          <svg viewBox="0 0 800 120" preserveAspectRatio="none">
+            <path className="ghost" d="M20 18 C 210 18, 250 60, 780 60" />
+            <path className="ghost" d="M20 42 C 190 48, 260 78, 780 60" />
+            <path className="ghost" d="M20 100 C 200 100, 250 62, 780 60" />
+            <path className="valid" d="M20 60 C 240 60, 320 60, 780 60" />
+          </svg>
+          <span className="converge-caption">Multiple possible routes converge into one valid, permissioned path.</span>
+        </div>
+      </Reveal>
 
-        <section className="metrics-grid" aria-label="Core capabilities" style={{ marginTop: 20 }}>
-          <div className="metric-card">
-            <span className="eyebrow">READ &amp; INVESTIGATE</span>
-            <strong>Automatic execution</strong>
-            <span className="muted-sub">Safe read-only goals interpret, plan, and verify in one step.</span>
-          </div>
-          <div className="metric-card">
-            <span className="eyebrow">SCOPED WRITES</span>
-            <strong>Explicit approval</strong>
-            <span className="muted-sub">Preview exact affected records before any ticket is created.</span>
-          </div>
-          <div className="metric-card">
-            <span className="eyebrow">ROLE ENFORCEMENT</span>
-            <strong>Server-verified access</strong>
-            <span className="muted-sub">Read-only viewers and cross-workspace requests are blocked.</span>
-          </div>
-          <div className="metric-card">
-            <span className="eyebrow">AUDITABILITY</span>
-            <strong>Verified history</strong>
-            <span className="muted-sub">Every action is checked in the database and logged in sequence.</span>
-          </div>
-        </section>
-      </main>
+      <Reveal className="section" id="how">
+        <h2>How IntentOS works</h2>
+        <p className="sub">
+          Authorization is always enforced. Only human approval is skipped for permitted read-only actions.
+        </p>
+        <div className="process-rail">
+          {PROCESS.map(([t, d], i) => (
+            <article key={t}>
+              <span className="step-index">0{i + 1}</span>
+              <h3>{t}</h3>
+              <p>{d}</p>
+            </article>
+          ))}
+        </div>
+        <div className="aside-notes">
+          <span>Permissions enforced on every action</span>
+          <span>Sensitive writes wait for exact-scope approval</span>
+          <span>Ambiguity asks for clarification, never guesses</span>
+          <span>Failures recover safely and record audit history</span>
+        </div>
+      </Reveal>
+
+      <Reveal className="section" id="capabilities">
+        <h2>Connected services &amp; trust</h2>
+        <p className="sub">
+          Products, Payments, Support, and Reports are integrated service adapters sharing one planner, permission boundary, and audit log. Additional services plug in through the same action contract.
+        </p>
+        <div className="services">
+          <article>
+            <Package size={18} />
+            <h3>Products</h3>
+            <p>Catalogue search, budget constraints, and side-by-side product comparison.</p>
+          </article>
+          <article>
+            <Wallet size={18} />
+            <h3>Payments</h3>
+            <p>Direct reference lookup, failure diagnosis, and linked support tickets.</p>
+          </article>
+          <article>
+            <Ticket size={18} />
+            <h3>Support</h3>
+            <p>Approval-gated ticket creation, resolution, and duplicate prevention.</p>
+          </article>
+          <article>
+            <FileBarChart size={18} />
+            <h3>Reports</h3>
+            <p>Calendar-month operational aggregates and authorized CSV export.</p>
+          </article>
+        </div>
+
+        <div className="trust" style={{ marginTop: '24px' }}>
+          {[
+            ['Permission-aware', 'Every action is validated server-side against your authenticated workspace role.'],
+            ['Exact-scope approval', 'Writes present exact target records and scope hashes before execution.'],
+            ['Verified outcomes', 'Server data and client UI state are verified independently.'],
+            ['Auditable history', 'Objectives, plans, approvals, and manual mutations persist in the activity log.'],
+          ].map(([t, d]) => (
+            <article key={t}>
+              <Shield size={16} />
+              <h3>{t}</h3>
+              <p>{d}</p>
+            </article>
+          ))}
+        </div>
+      </Reveal>
+
+      <footer className="site-footer">
+        <div>
+          <Logo />
+          <p className="tagline-foot">Your goals. Not menus.</p>
+          <p>
+            IntentOS understands objectives, computes the shortest valid workflow, enforces permissions, verifies outcomes, and records an auditable trail.
+          </p>
+        </div>
+        <nav>
+          <p className="eyebrow">Product</p>
+          <button type="button" onClick={() => go('how')}>
+            How it works
+          </button>
+          <button type="button" onClick={() => go('capabilities')}>
+            Services &amp; Trust
+          </button>
+        </nav>
+        <nav>
+          <p className="eyebrow">Workspace</p>
+          <button type="button" onClick={() => onNavigate('/login')}>
+            Sign in
+          </button>
+          <button type="button" onClick={enter}>
+            Enter IntentOS
+          </button>
+        </nav>
+      </footer>
     </div>
   );
 }

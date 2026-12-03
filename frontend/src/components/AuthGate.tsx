@@ -1,9 +1,14 @@
-import { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '../api';
 import { saveStoredSession, signInWithSupabasePassword } from '../authSession';
 import type { DemoUser } from '../types';
-import { BrandMark } from './BrandMark';
+import { Logo } from '../ui/Logo';
+
+const OrbitalSculpture = lazy(() =>
+  import('../sculpture/OrbitalSculpture').then((m) => ({ default: m.OrbitalSculpture })),
+);
 
 interface AuthGateProps {
   onAuthenticated: () => void;
@@ -17,6 +22,7 @@ export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
   const [signingInId, setSigningInId] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [show, setShow] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,111 +60,125 @@ export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
     }
   }
 
-  async function handlePasswordSignIn(e: React.FormEvent) {
+  async function handlePasswordSignIn(e: FormEvent) {
     e.preventDefault();
+    const trimmed = email.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setError('Enter a valid approved work email.');
+      return;
+    }
+    if (!password) {
+      setError('Enter your password.');
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
-      await signInWithSupabasePassword(email, password);
+      await signInWithSupabasePassword(trimmed, password);
       onAuthenticated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your credentials.');
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="auth-shell">
-      <div className="auth-card">
-        <div className="auth-header">
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigateHome();
-            }}
-          >
-            <BrandMark variant="flat" size={34} />
-          </a>
-          <div>
-            <p className="eyebrow">WORKSPACE ACCESS</p>
-            <h1>Sign in to IntentOS</h1>
-          </div>
-        </div>
+    <div className="login">
+      <div className="login-visual">
+        <Logo onClick={onNavigateHome} />
+        <Suspense fallback={<div className="sculpture-stage compact" aria-hidden="true" />}>
+          <OrbitalSculpture compact />
+        </Suspense>
+        <p className="eyebrow">Organization access</p>
+        <h1>Move from intent to certainty.</h1>
+        <p>
+          Sign in with your approved workspace account. Your role, workspace membership, and permissions are enforced server-side.
+        </p>
+      </div>
 
-        {error && (
-          <div className="alert-banner danger" role="alert">
-            {error}
-          </div>
-        )}
+      <div className="login-panel">
+        <div className="login-card">
+          <p className="eyebrow">Workspace</p>
+          <h2>Welcome back.</h2>
+          <p className="login-lede">Sign in with your workspace email and password.</p>
 
-        {loading ? (
-          <p className="muted-copy">Preparing sign-in…</p>
-        ) : devAuthEnabled ? (
-          <>
-            <p className="muted-copy">
-              Local development sign-in is active. Select a workspace role to continue.
-            </p>
-            <div className="demo-user-grid">
-              {users.map((user) => (
-                <button
-                  key={user.id}
-                  type="button"
-                  className="demo-user-btn"
-                  disabled={signingInId !== null}
-                  onClick={() => handleDevSignIn(user)}
-                >
-                  <div className="demo-user-top">
-                    <strong>{user.name}</strong>
-                    <span className={`badge role-${user.role}`}>{user.role}</span>
-                  </div>
-                  <span className="mono-sub">{user.email}</span>
-                  <span className="muted-sub">{user.workspace_name}</span>
-                </button>
-              ))}
-            </div>
-          </>
-        ) : (
-          <form onSubmit={handlePasswordSignIn} className="stack-form">
-            <p className="muted-copy">
-              Enter your workspace email and password to continue.
-            </p>
-            <label className="field-label" htmlFor="auth-email">
-              Email address
+          <form onSubmit={handlePasswordSignIn}>
+            <label>
+              Work email
+              <input
+                id="auth-email"
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setError(null);
+                }}
+                placeholder="you@company.com"
+                required
+              />
             </label>
-            <input
-              id="auth-email"
-              type="email"
-              className="input"
-              autoComplete="email"
-              placeholder="you@company.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-            <label className="field-label" htmlFor="auth-password">
+            <label>
               Password
+              <span className="password-row">
+                <input
+                  id="auth-password"
+                  type={show ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setError(null);
+                  }}
+                  placeholder="Enter your password"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShow(!show)}
+                  aria-label={show ? 'Hide password' : 'Show password'}
+                >
+                  {show ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </span>
             </label>
-            <input
-              id="auth-password"
-              type="password"
-              className="input"
-              autoComplete="current-password"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-            <button type="submit" className="btn-primary" disabled={submitting}>
-              {submitting ? 'Signing in…' : 'Sign in'}
+
+            {error && (
+              <div className="form-error" role="alert">
+                {error}
+              </div>
+            )}
+
+            <button className="btn btn-primary" type="submit" disabled={submitting} aria-busy={submitting}>
+              {submitting ? 'Signing in…' : 'Sign in to workspace'} <ArrowRight size={16} />
             </button>
           </form>
-        )}
 
-        <div style={{ marginTop: 18 }}>
-          <button type="button" className="btn-link" onClick={onNavigateHome}>
-            ← Back to homepage
+          {!loading && devAuthEnabled && users.length > 0 && (
+            <div className="login-eval">
+              <p className="eyebrow">Local development access</p>
+              <div className="eval-row">
+                {users
+                  .filter((u) => u.role !== 'admin')
+                  .map((user) => (
+                    <button
+                      key={user.id}
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={signingInId !== null}
+                      onClick={() => handleDevSignIn(user)}
+                    >
+                      <span>{user.name}</span>
+                      <span className="pill slate">{user.role}</span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          <button className="back-link" type="button" onClick={onNavigateHome}>
+            <ArrowLeft size={14} /> Back to homepage
           </button>
         </div>
       </div>

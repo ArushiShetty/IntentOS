@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { X } from 'lucide-react';
 
 import { api } from '../api';
 import type { Role, Ticket } from '../types';
@@ -10,6 +11,7 @@ interface TicketsViewProps {
   highlightedTicketIds: string[];
   onFilterChange: (next: 'all' | 'open' | 'resolved') => void;
   onTicketUpdated: () => Promise<void>;
+  onSelectTicket?: (ticketId: string | null) => void;
 }
 
 export function TicketsView({
@@ -19,9 +21,11 @@ export function TicketsView({
   highlightedTicketIds,
   onFilterChange,
   onTicketUpdated,
+  onSelectTicket,
 }: TicketsViewProps) {
   const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canWrite = role === 'operator' || role === 'admin';
 
@@ -30,20 +34,25 @@ export function TicketsView({
       if (statusFilter !== 'all' && tk.status !== statusFilter) return false;
       if (search.trim()) {
         const q = search.trim().toLowerCase();
-        const hay = `${tk.transaction_reference || ''} ${tk.summary} ${tk.failure_code || ''}`.toLowerCase();
+        const hay = `${tk.summary} ${tk.transaction_reference || ''} ${tk.customer_label || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [tickets, statusFilter, search]);
 
+  const selectedTicket = useMemo(
+    () => tickets.find((t) => t.id === selectedId) ?? null,
+    [tickets, selectedId],
+  );
+
   async function toggleStatus(tk: Ticket) {
-    if (!canWrite || updatingId) return;
+    if (!canWrite) return;
     setUpdatingId(tk.id);
     setError(null);
     try {
-      const next = tk.status === 'open' ? 'resolved' : 'open';
-      await api.updateTicketStatus(tk.id, next);
+      const nextStatus = tk.status === 'open' ? 'resolved' : 'open';
+      await api.updateTicketStatus(tk.id, nextStatus);
       await onTicketUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update ticket.');
@@ -53,93 +62,159 @@ export function TicketsView({
   }
 
   return (
-    <section className="panel compact-panel" data-testid="support-view">
-      <div className="panel-head">
-        <div>
-          <p className="eyebrow">CUSTOMER SUPPORT SERVICE</p>
-          <h2>Support Tickets</h2>
-        </div>
-        <span className="badge neutral">{filtered.length} shown</span>
+    <>
+      <div className="page-head">
+        <p className="eyebrow">Support</p>
+        <h1>Tickets</h1>
+        <p>Open and resolved support cases linked to payment records. Newly created tickets are highlighted below.</p>
       </div>
 
       <div className="toolbar">
-        <div className="filter-pills">
-          {(['all', 'open', 'resolved'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              className={statusFilter === st ? 'pill active' : 'pill'}
-              onClick={() => onFilterChange(st)}
-            >
-              {st}
-            </button>
-          ))}
-        </div>
         <input
           type="search"
-          className="input"
-          placeholder="Search payment ref, summary, failure…"
+          className="inline-search"
+          placeholder="Search tickets, references, merchants…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
+          aria-label="Search tickets"
         />
+        {(['all', 'open', 'resolved'] as const).map((st) => (
+          <button
+            key={st}
+            type="button"
+            className={`btn btn-ghost ${statusFilter === st ? 'btn-primary' : ''}`}
+            onClick={() => onFilterChange(st)}
+          >
+            {st.charAt(0).toUpperCase() + st.slice(1)}
+          </button>
+        ))}
+        {(search || statusFilter !== 'all' || highlightedTicketIds.length > 0) && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setSearch('');
+              onFilterChange('all');
+              setSelectedId(null);
+              onSelectTicket?.(null);
+            }}
+          >
+            Clear
+          </button>
+        )}
       </div>
 
       {error && (
-        <div className="alert-banner danger" role="alert">
+        <div className="form-error" role="alert" style={{ marginBottom: 12 }}>
           {error}
         </div>
       )}
 
-      <div className="table-wrap">
+      <div className="table">
         <table>
           <thead>
             <tr>
-              <th>Payment Ref</th>
-              <th>Merchant</th>
-              <th>Failure Code</th>
               <th>Summary</th>
+              <th>Payment</th>
+              <th>Merchant</th>
               <th>Status</th>
+              <th>Created</th>
               <th>Action</th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((tk) => {
-              const isNew = highlightedTicketIds.includes(tk.id);
+              const isHighlighted = highlightedTicketIds.includes(tk.id);
+              const isSelected = selectedId === tk.id;
               return (
-                <tr key={tk.id} className={isNew ? 'selected-row' : undefined}>
-                  <td className="mono">
-                    {tk.transaction_reference || tk.transaction_id.slice(0, 8)}
-                    {isNew && <span className="badge status-completed" style={{ marginLeft: 6 }}>new</span>}
-                  </td>
-                  <td>{tk.customer_label || '—'}</td>
-                  <td className="mono muted">{tk.failure_code || '—'}</td>
-                  <td>{tk.summary}</td>
-                  <td>
-                    <span className={`badge status-${tk.status}`}>{tk.status}</span>
-                  </td>
+                <tr
+                  key={tk.id}
+                  data-testid={`ticket-row-${tk.id}`}
+                  className={`${isSelected ? 'selected' : ''} ${isHighlighted ? 'hit highlighted-row' : ''}`.trim() || undefined}
+                >
                   <td>
                     <button
                       type="button"
-                      className="btn-secondary"
-                      disabled={!canWrite || updatingId === tk.id}
-                      onClick={() => void toggleStatus(tk)}
+                      className="row"
+                      onClick={() => {
+                        setSelectedId(tk.id);
+                        onSelectTicket?.(tk.id);
+                      }}
                     >
-                      {tk.status === 'open' ? 'Resolve' : 'Reopen'}
+                      <b>{tk.summary}</b>
                     </button>
+                  </td>
+                  <td className="mono">{tk.transaction_reference || '—'}</td>
+                  <td>{tk.customer_label || '—'}</td>
+                  <td>
+                    <span className={`pill ${tk.status === 'resolved' ? 'mint' : 'iris'}`}>{tk.status}</span>
+                  </td>
+                  <td>{new Date(tk.created_at).toLocaleDateString()}</td>
+                  <td>
+                    {canWrite ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={updatingId === tk.id}
+                        onClick={() => toggleStatus(tk)}
+                      >
+                        {updatingId === tk.id ? 'Updating…' : tk.status === 'open' ? 'Resolve' : 'Reopen'}
+                      </button>
+                    ) : (
+                      <span className="muted">Read-only</span>
+                    )}
                   </td>
                 </tr>
               );
             })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={6} className="empty-cell">
-                  No support tickets match the current filter.
+                <td colSpan={6} className="empty">
+                  No support tickets match the current filters.
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
-    </section>
+
+      {selectedTicket && (
+        <div className="drawer-backdrop" onClick={() => setSelectedId(null)}>
+          <aside className="drawer" onClick={(e) => e.stopPropagation()} data-testid="ticket-detail-panel">
+            <div className="inspector-head">
+              <div>
+                <p className="eyebrow">Support ticket</p>
+                <h2 style={{ margin: '6px 0 0', fontFamily: 'var(--heading)' }}>
+                  {selectedTicket.transaction_reference || 'Support Case'}
+                </h2>
+              </div>
+              <button className="quiet" type="button" onClick={() => setSelectedId(null)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <p>{selectedTicket.summary}</p>
+            <span className={`pill ${selectedTicket.status === 'resolved' ? 'mint' : 'iris'}`}>
+              {selectedTicket.status}
+            </span>
+            <p className="muted">
+              Merchant: {selectedTicket.customer_label || 'Workspace record'} · Created{' '}
+              {new Date(selectedTicket.created_at).toLocaleString()}
+            </p>
+            {canWrite ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={updatingId === selectedTicket.id}
+                onClick={() => toggleStatus(selectedTicket)}
+              >
+                {selectedTicket.status === 'open' ? 'Resolve ticket' : 'Reopen ticket'}
+              </button>
+            ) : (
+              <p className="muted">Viewer role cannot resolve or reopen tickets.</p>
+            )}
+          </aside>
+        </div>
+      )}
+    </>
   );
 }

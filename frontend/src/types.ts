@@ -187,6 +187,10 @@ export interface WorkflowPlan {
   goal_facts: string[];
   steps: PlanStep[];
   total_cost: number;
+  explored_states?: number;
+  available_actions_count?: number;
+  eliminated_steps?: { action: string; reason: string }[];
+  permission_decision?: { role: string; allowed: boolean; write_intent: boolean; reason: string };
   requires_approval: boolean;
   target_transaction_ids: string[];
   proposed_targets?: ProposedTarget[];

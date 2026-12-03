@@ -1,18 +1,34 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  ChevronLeft,
+  Command,
+  FileBarChart,
+  Home,
+  Keyboard,
+  LayoutGrid,
+  LifeBuoy,
+  LogOut,
+  Menu,
+  Package,
+  Send,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from './api';
 import { clearStoredSession, getValidAccessToken, loadStoredSession } from './authSession';
 import { AuthGate } from './components/AuthGate';
-import { BrandMark } from './components/BrandMark';
-import { GlobalIntentBar } from './components/GlobalIntentBar';
 import { HistoryView } from './components/HistoryView';
-import { IntentCanvas } from './components/IntentCanvas';
+import { Inspector } from './components/Inspector';
 import { LandingPage } from './components/LandingPage';
 import { ProductsView } from './components/ProductsView';
 import { ReportsView } from './components/ReportsView';
 import { TicketsView } from './components/TicketsView';
 import { TransactionsView } from './components/TransactionsView';
+import { objectiveTitle, runLabel, runTone } from './lib/status';
 import type {
+  IntentContext,
   MonthlyReport,
   NavTab,
   Product,
@@ -20,24 +36,32 @@ import type {
   RunEvent,
   RunRecord,
   SessionUser,
+  StructuredIntent,
   Ticket,
   Transaction,
   TransactionFilters,
+  UiActionCommand,
 } from './types';
-import type { UiDispatchHandlers } from './uiDispatcher';
+import { Logo } from './ui/Logo';
+import { dispatchUiActions, type UiDispatchHandlers } from './uiDispatcher';
 
-const NAV_ITEMS: { id: NavTab; label: string; path: string }[] = [
-  { id: 'overview', label: 'Overview', path: '/app/overview' },
-  { id: 'intent', label: 'Intent Studio', path: '/app/intent' },
-  { id: 'products', label: 'Products', path: '/app/products' },
-  { id: 'transactions', label: 'Payments', path: '/app/transactions' },
-  { id: 'tickets', label: 'Support', path: '/app/tickets' },
-  { id: 'reports', label: 'Reports', path: '/app/reports' },
-  { id: 'history', label: 'History', path: '/app/history' },
+const NAV_ITEMS: { id: NavTab; label: string; path: string; icon: typeof Home }[] = [
+  { id: 'overview', label: 'Overview', path: '/app/overview', icon: Home },
+  { id: 'products', label: 'Products', path: '/app/products', icon: Package },
+  { id: 'transactions', label: 'Payments', path: '/app/transactions', icon: Wallet },
+  { id: 'tickets', label: 'Support', path: '/app/tickets', icon: LifeBuoy },
+  { id: 'reports', label: 'Reports', path: '/app/reports', icon: FileBarChart },
+  { id: 'history', label: 'Activity', path: '/app/history', icon: Activity },
+];
+
+const SUGGESTIONS = [
+  'Find why PAY-SYN-1001 failed.',
+  'Compare three laptops under ₹80,000.',
+  "Prepare a report using last month's data.",
+  'Create support tickets for failed payments without one in the last 7 days.',
 ];
 
 function tabFromPath(pathname: string): NavTab {
-  if (pathname.startsWith('/app/intent')) return 'intent';
   if (pathname.startsWith('/app/products')) return 'products';
   if (pathname.startsWith('/app/transactions')) return 'transactions';
   if (pathname.startsWith('/app/tickets')) return 'tickets';
@@ -51,9 +75,9 @@ export function App() {
   const [returnTo, setReturnTo] = useState<string>('/app/overview');
   const [session, setSession] = useState<SessionUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(loadStoredSession()));
-  const [productionMode, setProductionMode] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
-  // Shared typed application state across all 4 services
+  // Shared typed application state across all services
   const [transactions, setTransactions] = useState<Transaction[] | null>(null);
   const [products, setProducts] = useState<Product[] | null>(null);
   const [tickets, setTickets] = useState<Ticket[] | null>(null);
@@ -79,44 +103,86 @@ export function App() {
 
   const [ticketFilterStatus, setTicketFilterStatus] = useState<'all' | 'open' | 'resolved'>('all');
   const [highlightedTicketIds, setHighlightedTicketIds] = useState<string[]>([]);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [lastCreatedTicketIds, setLastCreatedTicketIds] = useState<string[]>([]);
+  const [activeIntentFilters, setActiveIntentFilters] = useState<Record<string, unknown>>({});
 
-  const [studioHandoff, setStudioHandoff] = useState<{ run: RunRecord | null; events: RunEvent[] }>({
-    run: null,
-    events: [],
-  });
-  const [tabLoading, setTabLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  // Workspace shell UI state
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [shortcuts, setShortcuts] = useState(false);
+  const [accountMenu, setAccountMenu] = useState(false);
 
-  const navigate = useCallback((to: string) => {
-    if (window.location.pathname !== to) {
-      window.history.pushState({}, '', to);
+  // Live intent console + workflow inspector state
+  const [intentQuery, setIntentQuery] = useState('');
+  const [intentBusy, setIntentBusy] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
+  const [activeEvents, setActiveEvents] = useState<RunEvent[]>([]);
+  const [activeInterpreted, setActiveInterpreted] = useState<StructuredIntent | null>(null);
+  const [clarification, setClarification] = useState<{ question: string; type?: string | null } | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<{ kind: 'info' | 'gate' | 'danger'; message: string } | null>(null);
+  const intentInputRef = useRef<HTMLInputElement>(null);
+
+  const activeTab = useMemo(() => tabFromPath(pathname), [pathname]);
+
+  const navigate = useCallback((nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
     }
-    setPathname(to);
+    setPathname(nextPath);
+    setMobileNav(false);
   }, []);
 
   useEffect(() => {
-    const onPopState = () => setPathname(window.location.pathname || '/');
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    const onPop = () => setPathname(window.location.pathname || '/');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // Global keyboard shortcuts (Cmd/Ctrl+K, /, Esc)
+  useEffect(() => {
+    if (!session) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPalette(true);
+      }
+      if (
+        e.key === '/' &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement)
+      ) {
+        e.preventDefault();
+        intentInputRef.current?.focus();
+      }
+      if (e.key === 'Escape') {
+        setPalette(false);
+        setShortcuts(false);
+        setAccountMenu(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [session]);
+
   const restoreSession = useCallback(async () => {
-    const tok = await getValidAccessToken();
-    if (!tok) {
+    setAuthChecking(true);
+    setAuthError(null);
+    const token = await getValidAccessToken();
+    if (!token) {
       setSession(null);
       setAuthChecking(false);
       return;
     }
-    setAuthChecking(true);
-    setAuthError(null);
     try {
-      const [me, health] = await Promise.all([api.getMe(), api.getHealth()]);
+      const me = await api.getMe();
       setSession(me);
-      setProductionMode(health.production_mode);
     } catch (err) {
       clearStoredSession();
       setSession(null);
-      setAuthError(err instanceof Error ? err.message : 'Session expired. Please sign in again.');
+      setAuthError(err instanceof Error ? err.message : 'Session validation failed.');
     } finally {
       setAuthChecking(false);
     }
@@ -126,49 +192,49 @@ export function App() {
     void restoreSession();
   }, [restoreSession]);
 
+  // Route guard for /app/*
   useEffect(() => {
-    if (!authChecking && !session && pathname.startsWith('/app')) {
+    if (authChecking) return;
+    if (pathname.startsWith('/app') && !session) {
       setReturnTo(pathname);
       navigate('/login');
     }
-  }, [authChecking, session, pathname, navigate]);
+  }, [authChecking, navigate, pathname, session]);
 
-  const activeTab = tabFromPath(pathname);
-
-  const ensureTabData = useCallback(
-    async (tab: NavTab) => {
-      if (!session) return;
-      const needsTx = (tab === 'overview' || tab === 'transactions') && transactions === null;
-      const needsProd = tab === 'products' && products === null;
-      const needsTickets = (tab === 'overview' || tab === 'tickets') && tickets === null;
-      const needsRuns = (tab === 'overview' || tab === 'history') && runs === null;
-      if (!needsTx && !needsProd && !needsTickets && !needsRuns) return;
-
-      setTabLoading(true);
-      try {
-        await Promise.all([
-          needsTx ? api.listTransactions(undefined, { limit: 50 }).then((r) => setTransactions(r.items)) : Promise.resolve(),
-          needsProd ? api.listProducts(undefined, { limit: 50 }).then((r) => setProducts(r.items)) : Promise.resolve(),
-          needsTickets ? api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)) : Promise.resolve(),
-          needsRuns ? api.listRuns(undefined, 20).then((r) => setRuns(r.items)) : Promise.resolve(),
-        ]);
-      } finally {
-        setTabLoading(false);
-      }
-    },
-    [session, transactions, products, tickets, runs],
-  );
-
+  // Lazy route-scoped data loading
   useEffect(() => {
-    if (session && pathname.startsWith('/app')) {
-      void ensureTabData(activeTab);
+    if (!session || !pathname.startsWith('/app')) return;
+    const tab = tabFromPath(pathname);
+    const tasks: Promise<unknown>[] = [];
+
+    if ((tab === 'overview' || tab === 'transactions') && transactions === null) {
+      tasks.push(api.listTransactions(undefined, { limit: 50 }).then((r) => setTransactions(r.items)));
     }
-  }, [session, pathname, activeTab, ensureTabData]);
+    if (tab === 'products' && products === null) {
+      tasks.push(api.listProducts(undefined, { limit: 50 }).then((r) => setProducts(r.items)));
+    }
+    if ((tab === 'overview' || tab === 'tickets') && tickets === null) {
+      tasks.push(api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)));
+    }
+    if ((tab === 'overview' || tab === 'history') && runs === null) {
+      tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
+    }
+
+    if (tasks.length > 0) {
+      void Promise.all(tasks).catch((err: unknown) => {
+        if (err instanceof Error && err.message.toLowerCase().includes('unauthorized')) {
+          clearStoredSession();
+          setSession(null);
+          navigate('/login');
+        }
+      });
+    }
+  }, [session, pathname, transactions, products, tickets, runs, navigate]);
 
   const refreshAfterWrite = useCallback(async () => {
-    const tasks: Promise<void>[] = [];
+    const tasks: Promise<unknown>[] = [];
     if (transactions !== null) {
-      tasks.push(api.listTransactions(undefined, { limit: 50 }).then((r) => setTransactions(r.items)));
+      tasks.push(api.listTransactions(undefined, { limit: 50, offset: txPage * 50 }).then((r) => setTransactions(r.items)));
     }
     if (tickets !== null) {
       tasks.push(api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)));
@@ -177,7 +243,7 @@ export function App() {
       tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
     }
     await Promise.all(tasks);
-  }, [transactions, tickets, runs]);
+  }, [transactions, tickets, runs, txPage]);
 
   const handleSelectTransaction = useCallback((tx: Transaction | null, openDetail: boolean) => {
     if (tx) {
@@ -251,6 +317,207 @@ export function App() {
     [navigate, handleSelectTransaction],
   );
 
+  const applyCompletedRun = useCallback(
+    async (run: RunRecord, events: RunEvent[], interpreted: StructuredIntent | null) => {
+      setActiveRun(run);
+      setActiveEvents(events);
+      const uiActions = (run.result?.ui_actions || []) as UiActionCommand[];
+      const rawTx = (run.result?.transaction || null) as Transaction | null;
+      const relatedTicket = run.result?.related_ticket as Record<string, unknown> | null | undefined;
+      const mergedTx: Transaction | null = rawTx
+        ? {
+            ...rawTx,
+            ticket_id: (relatedTicket?.id as string | undefined) ?? rawTx.ticket_id ?? null,
+            ticket_status: (relatedTicket?.status as string | undefined) ?? rawTx.ticket_status ?? null,
+            ticket_summary: (relatedTicket?.summary as string | undefined) ?? rawTx.ticket_summary ?? null,
+          }
+        : null;
+
+      const comparison = run.result?.comparison as { products?: Product[] } | undefined;
+      const rep = (run.result?.report || null) as MonthlyReport | null;
+      const createdTickets = (run.result?.created_tickets || []) as Ticket[];
+      if (createdTickets.length > 0) {
+        setLastCreatedTicketIds(createdTickets.map((t) => t.id));
+      }
+
+      if (interpreted?.objective === 'filter_payments') {
+        setActiveIntentFilters({
+          ...(interpreted.filters || {}),
+          ...(interpreted.time_range_days ? { time_range_days: interpreted.time_range_days } : {}),
+        });
+      } else if (interpreted?.objective === 'triage_failed_payments' && createdTickets.length > 0) {
+        setActiveIntentFilters({});
+      }
+
+      if (uiActions.length > 0) {
+        const outcome = dispatchUiActions(
+          uiActions,
+          { fetchedTx: mergedTx, comparedProducts: comparison?.products, report: rep },
+          pathname,
+          selectedTransaction?.id ?? null,
+          detailOpen,
+          dispatchHandlers,
+        );
+        const exportAction = uiActions.find((a) => a.type === 'OPEN_REPORT' && Boolean(a.params?.export_csv));
+        if (exportAction && rep) {
+          void api.downloadMonthlyCsv({ from: rep.date_from, to: rep.date_to });
+        }
+        if (outcome.confirmedActions.length > 0) {
+          const ackRes = await api.acknowledgeUiActions(run.id, {
+            confirmed_actions: outcome.confirmedActions,
+            route: outcome.finalRoute,
+            selected_transaction_id: outcome.selectedTransactionId,
+            detail_open: outcome.detailOpen,
+          });
+          setActiveRun(ackRes.run);
+          setActiveEvents(ackRes.events);
+        }
+        setBannerNotice({
+          kind: 'info',
+          message: `Completed in ${run.plan.steps.length} step${run.plan.steps.length === 1 ? '' : 's'}.`,
+        });
+      } else if (run.plan.status === 'no_op_satisfied') {
+        setBannerNotice({
+          kind: 'info',
+          message: String(run.result?.message || run.plan.reason || 'Objective already satisfied.'),
+        });
+      } else if (interpreted?.objective === 'investigate_payment' && mergedTx) {
+        dispatchHandlers.setSelectedTransaction(mergedTx, true);
+        setBannerNotice({
+          kind: 'info',
+          message: `${mergedTx.reference} is already open in Payments (0 extra steps needed).`,
+        });
+      }
+
+      if (createdTickets.length > 0 || interpreted?.objective === 'resolve_ticket') {
+        await refreshAfterWrite();
+      }
+    },
+    [detailOpen, dispatchHandlers, pathname, refreshAfterWrite, selectedTransaction?.id],
+  );
+
+  const launchIntent = useCallback(
+    async (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed || intentBusy) return;
+      setIntentQuery(trimmed);
+      setIntentBusy(true);
+      setBannerNotice(null);
+      setClarification(null);
+
+      const ctx: IntentContext = {
+        current_view: detailOpen && selectedTransaction ? 'transaction_detail' : activeTab,
+        transaction_id: selectedTransaction?.id ?? null,
+        transaction_reference: selectedTransaction?.reference ?? null,
+        loaded_transactions: transactions !== null,
+        context_loaded_at: new Date().toISOString(),
+        product_ids: selectedProductIds,
+        report_date_from: reportDateFrom || undefined,
+        report_date_to: reportDateTo || undefined,
+        active_filters: activeIntentFilters,
+        last_created_ticket_ids: lastCreatedTicketIds,
+        selected_ticket_id: selectedTicketId,
+      };
+
+      try {
+        const interpreted = await api.interpretIntent(undefined, trimmed, ctx);
+        setActiveInterpreted(interpreted);
+
+        if (interpreted.clarification_needed) {
+          if (interpreted.clarification_type === 'select_products') {
+            navigate('/app/products');
+          }
+          const msg = interpreted.clarification_question || 'Please provide additional details.';
+          setClarification({ question: msg, type: interpreted.clarification_type });
+          setBannerNotice({ kind: 'gate', message: msg });
+          setInspectorOpen(true);
+          return;
+        }
+
+        if (interpreted.objective === 'unsupported') {
+          const msg = interpreted.unsupported_reason || 'This request is outside the supported workspace actions.';
+          setBannerNotice({ kind: 'danger', message: msg });
+          setInspectorOpen(true);
+          return;
+        }
+
+        const planned = await api.planRun(undefined, interpreted, ctx, true, false);
+        const { run, events } = planned;
+        setActiveRun(run);
+        setActiveEvents(events);
+
+        if (run.status === 'blocked') {
+          setBannerNotice({
+            kind: 'danger',
+            message: run.plan.reason || 'You do not have permission for this workflow.',
+          });
+          setInspectorOpen(true);
+          return;
+        }
+
+        if (run.plan.requires_approval && run.status === 'planned') {
+          setBannerNotice({
+            kind: 'gate',
+            message: `Approval required for ${run.plan.proposed_targets?.length || 0} record(s). Review scope in the inspector.`,
+          });
+          setInspectorOpen(true);
+          return;
+        }
+
+        await applyCompletedRun(run, events, interpreted);
+      } catch (err: unknown) {
+        setBannerNotice({
+          kind: 'danger',
+          message: err instanceof Error ? err.message : 'Workflow failed.',
+        });
+        setInspectorOpen(true);
+      } finally {
+        setIntentBusy(false);
+      }
+    },
+    [
+      activeIntentFilters,
+      activeTab,
+      applyCompletedRun,
+      detailOpen,
+      intentBusy,
+      lastCreatedTicketIds,
+      navigate,
+      reportDateFrom,
+      reportDateTo,
+      selectedProductIds,
+      selectedTicketId,
+      selectedTransaction,
+      transactions,
+    ],
+  );
+
+  const handleApproveRun = useCallback(async () => {
+    if (!activeRun || intentBusy) return;
+    setIntentBusy(true);
+    try {
+      const res = await api.approveAndExecuteRun(undefined, activeRun.id);
+      await applyCompletedRun(res.run, res.events, activeInterpreted);
+    } catch (err) {
+      setBannerNotice({ kind: 'danger', message: err instanceof Error ? err.message : 'Approval execution failed.' });
+    } finally {
+      setIntentBusy(false);
+    }
+  }, [activeInterpreted, activeRun, applyCompletedRun, intentBusy]);
+
+  const handleRetryRun = useCallback(async () => {
+    if (!activeRun || intentBusy) return;
+    setIntentBusy(true);
+    try {
+      const res = await api.executeRun(undefined, activeRun.id, false);
+      await applyCompletedRun(res.run, res.events, activeInterpreted);
+    } catch (err) {
+      setBannerNotice({ kind: 'danger', message: err instanceof Error ? err.message : 'Retry failed.' });
+    } finally {
+      setIntentBusy(false);
+    }
+  }, [activeInterpreted, activeRun, applyCompletedRun, intentBusy]);
+
   function handleAuthenticated() {
     void restoreSession().then(() => {
       navigate(returnTo.startsWith('/app') ? returnTo : '/app/overview');
@@ -269,14 +536,21 @@ export function App() {
     setSelectedProductIds([]);
     setComparisonOpen(false);
     setReport(null);
-    setStudioHandoff({ run: null, events: [] });
+    setActiveRun(null);
+    setActiveEvents([]);
+    setActiveInterpreted(null);
+    setClarification(null);
+    setBannerNotice(null);
+    setLastCreatedTicketIds([]);
+    setActiveIntentFilters({});
+    setSelectedTicketId(null);
     navigate('/');
   }
 
   function handleInvestigateWithIntent(tx: Transaction) {
     setSelectedTransaction(tx);
     setDetailOpen(true);
-    navigate('/app/intent');
+    intentInputRef.current?.focus();
   }
 
   if (pathname === '/') {
@@ -291,7 +565,7 @@ export function App() {
     return (
       <>
         {authError && (
-          <div className="top-alert" role="alert">
+          <div className="form-error" role="alert" style={{ margin: 16 }}>
             {authError}
           </div>
         )}
@@ -302,8 +576,8 @@ export function App() {
 
   if (authChecking || !session) {
     return (
-      <div className="auth-shell">
-        <p className="muted-copy">Restoring workspace session…</p>
+      <div className="login" style={{ placeItems: 'center', display: 'grid' }}>
+        <p className="muted">Restoring workspace session…</p>
       </div>
     );
   }
@@ -314,194 +588,424 @@ export function App() {
   const runList = runs ?? [];
   const failedTxs = txList.filter((t) => t.status === 'failed');
   const unresolvedFailed = failedTxs.filter((t) => !t.ticket_id);
+  const openTicketsCount = tkList.filter((t) => t.status === 'open').length;
+  const compactConsole = activeTab !== 'overview';
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-left">
-          <a
-            href="/"
-            className="brand"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('/');
-            }}
-          >
-            <BrandMark variant="flat" size={28} />
-            <span>IntentOS</span>
-          </a>
+    <div className={`shell ${collapsed ? 'collapsed' : ''}`}>
+      <div className={`scrim ${mobileNav ? 'open' : ''}`} onClick={() => setMobileNav(false)} />
 
-          <nav className="main-nav" aria-label="Main navigation">
-            {NAV_ITEMS.map((item) => (
+      <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
+        <Logo compact={collapsed} onClick={() => navigate('/app/overview')} />
+        <div className="workspace-id">
+          <span className="pill iris">IO</span>
+          <span>
+            <b>{session.workspace_name}</b>
+            <small>{session.role} · synthetic workspace</small>
+          </span>
+        </div>
+
+        <nav className="nav-list" aria-label="Main navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
               <button
                 key={item.id}
                 type="button"
-                className={activeTab === item.id ? 'nav-btn active' : 'nav-btn'}
+                className={activeTab === item.id ? 'active' : ''}
                 onClick={() => navigate(item.path)}
               >
-                {item.label}
+                <Icon size={16} />
+                <span className="label">{item.label}</span>
               </button>
-            ))}
-          </nav>
-        </div>
+            );
+          })}
+        </nav>
 
-        <div className="topbar-right">
-          <div className="user-pill">
-            <span className="user-name">{session.name}</span>
-            <span className={`badge role-${session.role}`}>{session.role}</span>
-            <span className="muted-sub">{session.workspace_name}</span>
-          </div>
-          <button type="button" className="btn-secondary" onClick={handleLogout}>
-            Sign out
+        <div className="sidebar-foot">
+          <button type="button" className="quiet" onClick={() => setShortcuts(true)}>
+            <Keyboard size={16} />
+            <span>Keyboard shortcuts</span>
+          </button>
+          <button type="button" className="quiet" onClick={() => setPalette(true)}>
+            <Command size={16} />
+            <span>Command palette</span>
+          </button>
+          <button type="button" className="quiet" onClick={() => setCollapsed((c) => !c)}>
+            <ChevronLeft size={16} />
+            <span>{collapsed ? 'Expand' : 'Collapse'}</span>
+          </button>
+          <button type="button" className="quiet" onClick={handleLogout}>
+            <LogOut size={16} />
+            <span>Sign out</span>
           </button>
         </div>
-      </header>
+      </aside>
 
-      <main className="main-wrap">
-        <GlobalIntentBar
-          currentService={activeTab}
-          currentRoute={pathname}
-          selectedTransaction={selectedTransaction}
-          detailOpen={detailOpen}
-          transactionsLoaded={transactions !== null}
-          selectedProductIds={selectedProductIds}
-          reportDateFrom={reportDateFrom}
-          reportDateTo={reportDateTo}
-          dispatchHandlers={dispatchHandlers}
-          onWorkflowStarted={() => {
-            if (runs !== null) {
-              void api.listRuns(undefined, 20).then((r) => setRuns(r.items));
-            }
-          }}
-          onHandoffToStudio={(run, events) => setStudioHandoff({ run, events })}
-        />
-
-        {tabLoading && <p className="muted-sub">Loading workspace records…</p>}
-
-        {activeTab === 'overview' && (
-          <div className="overview-stack">
-            <section className="panel compact-panel">
-              <div className="panel-head">
-                <div>
-                  <p className="eyebrow">WORKSPACE OVERVIEW</p>
-                  <h2>{session.workspace_name}</h2>
-                </div>
-                <div className="action-bar" style={{ marginTop: 0 }}>
-                  <button type="button" className="btn-primary" onClick={() => navigate('/app/intent')}>
-                    Intent Studio ↗
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={() => navigate('/app/products')}>
-                    Products
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={() => navigate('/app/transactions')}>
-                    Payments ({failedTxs.length} failed)
-                  </button>
-                </div>
-              </div>
-              <p className="muted-copy">
-                Use the global intent bar above from any page to navigate across Products, Payments,
-                Support, and Reports — or browse each service manually.
-              </p>
-            </section>
-
-            <section className="metrics-grid" aria-label="Workspace metrics">
-              <div className="metric-card">
-                <span className="eyebrow">TRANSACTIONS</span>
-                <strong className="metric-val">{txList.length}</strong>
-                <span className="muted-sub">Synthetic workspace ledger</span>
-              </div>
-              <div className="metric-card">
-                <span className="eyebrow">FAILED PAYMENTS</span>
-                <strong className="metric-val danger-text">{failedTxs.length}</strong>
-                <span className="muted-sub">{unresolvedFailed.length} without support ticket</span>
-              </div>
-              <div className="metric-card">
-                <span className="eyebrow">SUPPORT TICKETS</span>
-                <strong className="metric-val">{tkList.length}</strong>
-                <span className="muted-sub">Unique per failed payment</span>
-              </div>
-              <div className="metric-card">
-                <span className="eyebrow">WORKFLOW RUNS</span>
-                <strong className="metric-val">{runList.length}</strong>
-                <span className="muted-sub">Verified audit history</span>
-              </div>
-            </section>
+      <div className="canvas">
+        <header className="topbar">
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="mobile-toggle quiet"
+              onClick={() => setMobileNav(true)}
+              aria-label="Open navigation"
+            >
+              <Menu size={18} />
+            </button>
+            <div className="crumb">
+              <span>IntentOS</span>
+              <b>/</b>
+              <span>{NAV_ITEMS.find((n) => n.id === activeTab)?.label || activeTab}</span>
+            </div>
           </div>
-        )}
 
-        {activeTab === 'intent' && (
-          <IntentCanvas
-            role={session.role}
-            productionMode={productionMode}
-            contextTx={selectedTransaction}
-            detailOpen={detailOpen}
-            currentRoute={pathname}
-            initialRun={studioHandoff.run}
-            initialEvents={studioHandoff.events}
-            dispatchHandlers={dispatchHandlers}
-            onClearContextTx={() => handleSelectTransaction(null, false)}
-            onWriteCompleted={refreshAfterWrite}
-          />
-        )}
+          <button type="button" className="btn btn-ghost" onClick={() => setPalette(true)}>
+            Intent <kbd className="pill">⌘K</kbd>
+          </button>
 
-        {activeTab === 'products' && (
-          <ProductsView
-            products={prodList}
-            filters={productFilters}
-            selectedProductIds={selectedProductIds}
-            comparisonOpen={comparisonOpen}
-            onFiltersChange={setProductFilters}
-            onSelectedProductIdsChange={(ids, openComp) => {
-              setSelectedProductIds(ids);
-              setComparisonOpen(openComp);
-            }}
-          />
-        )}
+          <div className="account">
+            <button type="button" onClick={() => setAccountMenu((a) => !a)} aria-expanded={accountMenu}>
+              <b>{session.name}</b>
+              <small>
+                {session.role} · {session.email}
+              </small>
+            </button>
+            {accountMenu && (
+              <div
+                className="metric account-menu"
+                style={{ position: 'absolute', right: 18, top: 58, zIndex: 12, width: 260 }}
+              >
+                <p className="muted" style={{ marginTop: 0 }}>
+                  Workspace: <b>{session.workspace_name}</b> ({session.role})
+                </p>
+                <button type="button" className="quiet" onClick={handleLogout}>
+                  <LogOut size={14} /> Sign out
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
 
-        {activeTab === 'transactions' && (
-          <TransactionsView
-            role={session.role}
-            transactions={txList}
+        <div className="page">
+          <section className={`intent-console ${compactConsole ? 'compact' : ''}`}>
+            <div className="inspector-head">
+              <span className="eyebrow">Global intent</span>
+              <span className="context-chip">
+                {activeTab}
+                {selectedTransaction ? ` · ${selectedTransaction.reference}` : ''}
+                {selectedProductIds.length > 0 ? ` · ${selectedProductIds.length} products` : ''}
+              </span>
+            </div>
+
+            <form
+              className="global-intent-form intent-row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void launchIntent(intentQuery);
+              }}
+            >
+              <LayoutGrid size={16} />
+              <input
+                ref={intentInputRef}
+                type="text"
+                value={intentQuery}
+                onChange={(e) => setIntentQuery(e.target.value)}
+                placeholder="Describe what you want to accomplish (e.g. Find why PAY-SYN-1001 failed)"
+                aria-label="Global intent bar"
+                aria-busy={intentBusy}
+                disabled={intentBusy}
+              />
+              <button className="btn btn-primary" type="submit" disabled={intentBusy || !intentQuery.trim()}>
+                {intentBusy ? 'Running…' : 'Run intent'} <Send size={14} />
+              </button>
+            </form>
+
+            {bannerNotice && (
+              <div
+                className={`alert-banner ${bannerNotice.kind}`}
+                role="status"
+                style={{
+                  marginTop: 10,
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--border)',
+                  background:
+                    bannerNotice.kind === 'danger'
+                      ? 'rgba(255, 92, 122, 0.14)'
+                      : bannerNotice.kind === 'gate'
+                        ? 'rgba(255, 182, 149, 0.12)'
+                        : 'rgba(61, 220, 151, 0.10)',
+                }}
+              >
+                {bannerNotice.message}
+              </div>
+            )}
+
+            {!compactConsole && (
+              <div className="chips">
+                {SUGGESTIONS.map((s) => (
+                  <button key={s} type="button" onClick={() => void launchIntent(s)}>
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <Inspector
+            run={activeRun}
+            events={activeEvents}
+            interpreted={activeInterpreted}
+            clarification={clarification}
+            currentService={activeTab}
             selectedTransaction={selectedTransaction}
-            detailOpen={detailOpen}
-            filters={transactionFilters}
-            page={txPage}
-            onPageChange={handleTxPageChange}
-            onFiltersChange={handleTransactionFiltersChange}
-            onSelectTransaction={handleSelectTransaction}
-            onTicketCreated={refreshAfterWrite}
-            onInvestigateWithIntent={handleInvestigateWithIntent}
-          />
-        )}
-
-        {activeTab === 'tickets' && (
-          <TicketsView
-            role={session.role}
-            tickets={tkList}
-            statusFilter={ticketFilterStatus}
-            highlightedTicketIds={highlightedTicketIds}
-            onFilterChange={setTicketFilterStatus}
-            onTicketUpdated={refreshAfterWrite}
-          />
-        )}
-
-        {activeTab === 'reports' && (
-          <ReportsView
-            report={report}
-            dateFrom={reportDateFrom}
-            dateTo={reportDateTo}
-            onReportUpdated={(rep, from, to) => {
-              setReport(rep);
-              setReportDateFrom(from);
-              setReportDateTo(to);
+            selectedProductIds={selectedProductIds}
+            open={inspectorOpen}
+            busy={intentBusy}
+            onToggle={() => setInspectorOpen((o) => !o)}
+            onApprove={() => void handleApproveRun()}
+            onRetry={() => void handleRetryRun()}
+            onCancel={() => {
+              if (activeRun) {
+                setActiveRun({ ...activeRun, status: 'cancelled' });
+                setBannerNotice({ kind: 'info', message: 'Approval cancelled. No writes executed.' });
+              }
             }}
+            onOpenActivity={() => navigate('/app/history')}
           />
-        )}
 
-        {activeTab === 'history' && (
-          <HistoryView runs={runList} actorDisplayName={session.name || session.email} />
-        )}
-      </main>
+          <div key={activeTab} className="page-surface">
+            {activeTab === 'overview' && (
+              <>
+                <div className="page-head">
+                  <p className="eyebrow">Overview</p>
+                  <h1>Operational snapshot</h1>
+                  <p>
+                    {session.workspace_name} · signed in as {session.name} ({session.role}).
+                  </p>
+                </div>
+
+                <div className="metrics">
+                  <div className="metric">
+                    <span>Transactions loaded (page 1)</span>
+                    <b>{txList.length}</b>
+                  </div>
+                  <div className="metric">
+                    <span>Failed payments (page 1)</span>
+                    <b>{failedTxs.length}</b>
+                  </div>
+                  <div className="metric">
+                    <span>Failed without tickets</span>
+                    <b>{unresolvedFailed.length}</b>
+                  </div>
+                  <div className="metric">
+                    <span>Open support tickets</span>
+                    <b>{openTicketsCount}</b>
+                  </div>
+                </div>
+
+                <div className="services overview-links">
+                  <article>
+                    <button type="button" onClick={() => void launchIntent('Show failed payments.')}>
+                      <Wallet size={16} />
+                      <h3>Failed payments need attention</h3>
+                      <p>Inspect failed transactions and create missing support tickets.</p>
+                    </button>
+                  </article>
+                  <article>
+                    <button type="button" onClick={() => void launchIntent('Show open support tickets.')}>
+                      <LifeBuoy size={16} />
+                      <h3>Review open support tickets</h3>
+                      <p>Open the Support queue filtered to active cases.</p>
+                    </button>
+                  </article>
+                  <article>
+                    <button type="button" onClick={() => void launchIntent("Prepare a report using last month's data.")}>
+                      <FileBarChart size={16} />
+                      <h3>Prepare last month’s report</h3>
+                      <p>Aggregate the previous calendar month and export CSV.</p>
+                    </button>
+                  </article>
+                  <article>
+                    <button type="button" onClick={() => navigate('/app/products')}>
+                      <Package size={16} />
+                      <h3>Products catalogue</h3>
+                      <p>Search and compare products side by side.</p>
+                    </button>
+                  </article>
+                </div>
+
+                <div className="table" style={{ marginTop: 18 }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Recent verified workflows</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {runList.length === 0 && (
+                        <tr>
+                          <td colSpan={2} className="empty">
+                            No workflows recorded yet. Submit an objective in the intent console above.
+                          </td>
+                        </tr>
+                      )}
+                      {runList.slice(0, 5).map((r) => (
+                        <tr key={r.id}>
+                          <td>
+                            <b>{objectiveTitle(r.intent.objective)}</b>
+                            <div className="muted">“{r.intent.raw_text}”</div>
+                          </td>
+                          <td>
+                            <span className={`pill ${runTone(r.status)}`}>{runLabel(r)}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'products' && (
+              <ProductsView
+                products={prodList}
+                filters={productFilters}
+                selectedProductIds={selectedProductIds}
+                comparisonOpen={comparisonOpen}
+                onFiltersChange={setProductFilters}
+                onSelectedProductIdsChange={(ids, openComp) => {
+                  setSelectedProductIds(ids);
+                  setComparisonOpen(openComp);
+                }}
+              />
+            )}
+
+            {activeTab === 'transactions' && (
+              <TransactionsView
+                role={session.role}
+                transactions={txList}
+                selectedTransaction={selectedTransaction}
+                detailOpen={detailOpen}
+                filters={transactionFilters}
+                page={txPage}
+                onPageChange={handleTxPageChange}
+                onFiltersChange={handleTransactionFiltersChange}
+                onSelectTransaction={handleSelectTransaction}
+                onTicketCreated={refreshAfterWrite}
+                onInvestigateWithIntent={handleInvestigateWithIntent}
+              />
+            )}
+
+            {activeTab === 'tickets' && (
+              <TicketsView
+                role={session.role}
+                tickets={tkList}
+                statusFilter={ticketFilterStatus}
+                highlightedTicketIds={highlightedTicketIds}
+                onFilterChange={setTicketFilterStatus}
+                onTicketUpdated={refreshAfterWrite}
+                onSelectTicket={setSelectedTicketId}
+              />
+            )}
+
+            {activeTab === 'reports' && (
+              <ReportsView
+                report={report}
+                dateFrom={reportDateFrom}
+                dateTo={reportDateTo}
+                onReportUpdated={(rep, from, to) => {
+                  setReport(rep);
+                  setReportDateFrom(from);
+                  setReportDateTo(to);
+                }}
+              />
+            )}
+
+            {activeTab === 'history' && <HistoryView runs={runList} actorDisplayName={session.name} />}
+          </div>
+        </div>
+      </div>
+
+      {palette && (
+        <div className="palette-backdrop" onClick={() => setPalette(false)}>
+          <div className="palette" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Command palette">
+            <input
+              autoFocus
+              placeholder="Type an objective or jump to a service"
+              value={intentQuery}
+              onChange={(e) => setIntentQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  setPalette(false);
+                  void launchIntent(intentQuery);
+                }
+                if (e.key === 'Escape') setPalette(false);
+              }}
+            />
+            <ul>
+              {SUGGESTIONS.filter((s) => !intentQuery || s.toLowerCase().includes(intentQuery.toLowerCase())).map(
+                (s, i) => (
+                  <li key={s}>
+                    <button
+                      type="button"
+                      className={i === 0 ? 'active' : ''}
+                      onClick={() => {
+                        setPalette(false);
+                        void launchIntent(s);
+                      }}
+                    >
+                      {s}
+                      <span className="mono">Enter</span>
+                    </button>
+                  </li>
+                ),
+              )}
+              {NAV_ITEMS.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigate(item.path);
+                      setPalette(false);
+                    }}
+                  >
+                    Go to {item.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {shortcuts && (
+        <div className="drawer-backdrop center" onClick={() => setShortcuts(false)}>
+          <div className="dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="inspector-head">
+              <h2>Keyboard shortcuts</h2>
+              <button type="button" onClick={() => setShortcuts(false)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <p>
+              <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd> — command palette
+            </p>
+            <p>
+              <kbd>/</kbd> — focus intent console
+            </p>
+            <p>
+              <kbd>Enter</kbd> — run objective
+            </p>
+            <p>
+              <kbd>Esc</kbd> — dismiss overlays
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+export default App;

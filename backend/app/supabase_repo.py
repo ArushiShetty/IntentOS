@@ -100,6 +100,8 @@ class SupabaseRepository:
         to_iso: str | None = None,
         search: str | None = None,
         unresolved_only: bool = False,
+        min_amount_minor: int | None = None,
+        max_amount_minor: int | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -119,6 +121,10 @@ class SupabaseRepository:
             params.append(('created_at', f'gte.{from_iso}'))
         if to_iso:
             params.append(('created_at', f'lt.{to_iso}'))
+        if min_amount_minor is not None:
+            params.append(('amount_minor', f'gte.{min_amount_minor}'))
+        if max_amount_minor is not None:
+            params.append(('amount_minor', f'lte.{max_amount_minor}'))
         if search and search.strip():
             term = search.strip()
             params.append(('or', f'(reference.ilike.*{term}*,customer_label.ilike.*{term}*,failure_code.ilike.*{term}*)'))

@@ -242,11 +242,15 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
                 'date_from': rep.get('date_from') or filters.get('date_from'),
                 'date_to': rep.get('date_to') or filters.get('date_to'),
                 'period_label': rep.get('period_label') or filters.get('period_label'),
+                'export_csv': bool(filters.get('export_csv')) if action_name == 'OPEN_REPORT' else False,
             },
         }
 
     if action_name == 'OPEN_SUPPORT':
-        return {'type': 'OPEN_SUPPORT', 'params': {'status': filters.get('status', 'all')}}
+        return {
+            'type': 'OPEN_SUPPORT',
+            'params': {'status': filters.get('status', 'all'), 'search': filters.get('search', '')},
+        }
 
     if action_name == 'SELECT_TICKETS':
         created_ids = [tk['id'] for tk in (bag.get('created_tickets') or [])]
@@ -288,8 +292,22 @@ def _execute_step(
     if action_name == 'fetch_transactions':
         days = intent.get('time_range_days')
         status_f = filters.get('status')
-        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat() if isinstance(days, int) and days > 0 else None
-        txs = repo.list_transactions(ws_id, status=status_f, from_iso=from_iso, limit=100)
+        from_iso = filters.get('date_from') or (
+            (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            if isinstance(days, int) and days > 0
+            else None
+        )
+        to_iso = filters.get('date_to')
+        txs = repo.list_transactions(
+            ws_id,
+            status=status_f,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            min_amount_minor=filters.get('min_amount_minor'),
+            max_amount_minor=filters.get('max_amount_minor'),
+            search=filters.get('search'),
+            limit=100,
+        )
         bag['transactions'] = txs
         return {'count': len(txs), 'status_filter': status_f or 'all', 'time_range_days': days}
 
@@ -297,16 +315,24 @@ def _execute_step(
         approved_ids = set(plan_obj.get('target_transaction_ids') or [])
         days = intent.get('time_range_days') or 7
         from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        unresolved = repo.list_transactions(ws_id, status='failed', from_iso=from_iso, unresolved_only=True, limit=200)
+        unresolved = repo.list_transactions(
+            ws_id,
+            status='failed',
+            from_iso=from_iso,
+            unresolved_only=True,
+            min_amount_minor=filters.get('min_amount_minor'),
+            limit=200,
+        )
         scoped = [tx for tx in unresolved if tx['id'] in approved_ids]
         bag['unresolved_failed'] = scoped
         return {'approved_scope_count': len(approved_ids), 'eligible_count': len(scoped), 'references': [tx['reference'] for tx in scoped]}
 
     if action_name == 'fetch_tickets':
         st = filters.get('status') or 'all'
-        tks = repo.list_tickets(ws_id, status=st, limit=50)
+        search_q = filters.get('search')
+        tks = repo.list_tickets(ws_id, status=st, search=search_q, limit=50)
         bag['tickets'] = tks
-        return {'count': len(tks), 'status_filter': st}
+        return {'count': len(tks), 'status_filter': st, 'search': search_q or ''}
 
     if action_name == 'create_batch_tickets':
         require_write_role(actor)

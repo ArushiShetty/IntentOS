@@ -40,7 +40,9 @@ def _login_ui(page, email: str) -> None:
     page.fill('#auth-password', PW)
     page.click('button[type="submit"]')
     page.wait_for_url(f'{FE_URL}/app/**', timeout=20000)
+    page.locator('header.topbar').wait_for(state='visible', timeout=15000)
     page.wait_for_load_state('networkidle', timeout=15000)
+    page.wait_for_timeout(1000)
 
 
 def _logout_ui(page) -> None:

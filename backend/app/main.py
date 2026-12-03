@@ -30,6 +30,7 @@ from app.intent import (
     interpret_intent,
     previous_calendar_month_bounds,
 )
+from app.ratelimit import SlidingWindowRateLimiter
 from app.registry import build_workflow_plan, compute_plan_hash
 from app.repository import DuplicateTicketError, Repository
 from app.supabase_repo import SupabaseRepository, is_supabase_configured
@@ -102,7 +103,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
         repo = Repository(db_path=db_path)
         db_backend = 'sqlite_dev'
 
-    app = FastAPI(title='IntentOS', version='0.5.0')
+    rate_limiter = SlidingWindowRateLimiter(max_requests=180, window_seconds=60)
+    app = FastAPI(title='IntentOS', version='0.6.0')
     app.state.repo = repo
     app.state.db_backend = db_backend
     app.add_middleware(
@@ -110,11 +112,21 @@ def create_app(db_path: str | None = None) -> FastAPI:
         allow_origins=_parse_origins(os.getenv('FRONTEND_ORIGIN')),
         allow_methods=['GET', 'POST', 'PATCH', 'OPTIONS'],
         allow_headers=['Authorization', 'Content-Type', 'X-Workspace-Id'],
-        expose_headers=['X-IntentOS-Timing-Ms'],
+        expose_headers=['X-IntentOS-Timing-Ms', 'Retry-After'],
     )
 
     @app.middleware('http')
-    async def timing_middleware(request: Request, call_next):
+    async def timing_and_ratelimit_middleware(request: Request, call_next):
+        if request.method in ('POST', 'PATCH') and not request.url.path.startswith('/auth/'):
+            client_ip = request.client.host if request.client else 'unknown'
+            allowed, retry_after = rate_limiter.allow(f'{client_ip}:{request.url.path}')
+            if not allowed:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(
+                    status_code=429,
+                    content={'detail': 'Rate limit exceeded. Please retry shortly.'},
+                    headers={'Retry-After': str(retry_after)},
+                )
         t0 = time.perf_counter()
         response = await call_next(request)
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -182,6 +194,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
         to_iso: str | None = Query(default=None, alias='to'),
         search: str | None = Query(default=None),
         unresolved_only: bool = Query(default=False),
+        min_amount_minor: int | None = Query(default=None, ge=0),
+        max_amount_minor: int | None = Query(default=None, ge=0),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
@@ -193,6 +207,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
             to_iso=to_iso,
             search=search,
             unresolved_only=unresolved_only,
+            min_amount_minor=min_amount_minor,
+            max_amount_minor=max_amount_minor,
             limit=limit,
             offset=offset,
         )

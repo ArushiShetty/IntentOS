@@ -302,6 +302,80 @@ def test_laptop_comparison_and_ticket_status_update():
     assert upd.json()['ticket']['status'] == 'resolved'
 
 
+def test_compositional_intents_stale_context_and_rate_limiter():
+    from datetime import datetime, timedelta, timezone
+    from app.ratelimit import SlidingWindowRateLimiter
+
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+
+    # 1. Compositional: failed payments last 7 days above ₹5,000
+    c1 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Find failed payments from the last seven days above ₹5,000 and create tickets for those without one.'},
+    ).json()
+    assert c1['objective'] == 'triage_failed_payments'
+    assert c1['filters']['min_amount_minor'] == 500000
+    p1 = client.post('/runs/plan', headers=op_headers, json={'intent': c1}).json()['run']['plan']
+    assert len(p1['proposed_targets']) > 0
+    assert all(t['amount_minor'] >= 500000 for t in p1['proposed_targets'])
+
+    # 2. Compositional: three available laptops under ₹80,000
+    c2 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Compare three available laptops under ₹80,000, sorted by price.'},
+    ).json()
+    assert c2['objective'] == 'compare_products'
+    assert c2['filters']['availability'] == 'in_stock'
+    r2 = client.post('/runs/plan', headers=op_headers, json={'intent': c2, 'auto_execute_readonly': True}).json()['run']
+    assert all(p['availability'] == 'in_stock' and p['monthly_price_minor'] <= 8000000 for p in r2['result']['comparison']['products'])
+
+    # 3. Successful payments from last month
+    c3 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Show successful payments from last month.'},
+    ).json()
+    assert c3['objective'] == 'filter_payments'
+    assert c3['filters']['status'] == 'succeeded'
+    assert 'date_from' in c3['filters'] and 'date_to' in c3['filters']
+
+    # 4. Unresolved tickets related to gateway timeouts
+    c4 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Show unresolved tickets related to gateway timeouts.'},
+    ).json()
+    assert c4['objective'] == 'list_tickets'
+    assert c4['filters']['status'] == 'open'
+    assert c4['filters']['search'] == 'gateway_timeout'
+
+    # 5. Stale context (>60s old) does NOT skip fetch_transaction_by_id
+    txs = client.get('/transactions', headers=op_headers).json()['items']
+    tx_id = next(t['id'] for t in txs if t['reference'] == 'PAY-SYN-1001')
+    stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+    i5 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Why did this fail?', 'context': {'current_view': 'transaction_detail', 'transaction_id': tx_id, 'context_loaded_at': stale_ts}},
+    ).json()
+    p5 = client.post(
+        '/runs/plan',
+        headers=op_headers,
+        json={'intent': i5, 'context': {'current_view': 'transaction_detail', 'transaction_id': tx_id, 'context_loaded_at': stale_ts}},
+    ).json()['run']['plan']
+    assert 'fetch_transaction_by_id' in [s['name'] for s in p5['steps']]
+
+    # 6. Rate limiter blocks over-limit bursts
+    rl = SlidingWindowRateLimiter(max_requests=2, window_seconds=60)
+    assert rl.allow('k')[0] is True
+    assert rl.allow('k')[0] is True
+    allowed, retry_after = rl.allow('k')
+    assert allowed is False and retry_after >= 1
+
+
 def test_production_mode_disables_dev_auth_and_fault_simulation(monkeypatch):
     client = TestClient(create_app(':memory:'))
     op_headers = _login(client, '10000000-0000-4000-8000-000000000002')

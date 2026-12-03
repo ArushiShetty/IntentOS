@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from app.intent import IntentContextInput, StructuredIntent
-from app.planner import Action, plan
+from app.planner import Action, plan_with_diagnostics
 
 ActionCategory = Literal['ui', 'data', 'business']
 
@@ -329,9 +329,18 @@ def build_workflow_plan(
                 'proposed_targets': [],
             }
         target_tx_ids = [tx_row['id']]
+        is_stale = False
+        if context.context_loaded_at:
+            try:
+                loaded_dt = datetime.fromisoformat(context.context_loaded_at.replace('Z', '+00:00'))
+                if (datetime.now(timezone.utc) - loaded_dt).total_seconds() > 60:
+                    is_stale = True
+            except ValueError:
+                is_stale = True
+
         if context.current_view in ('transactions', 'transaction_detail'):
             initial_facts.add('on_target_service')
-        if context.transaction_id == tx_row['id']:
+        if not is_stale and context.transaction_id == tx_row['id']:
             if context.loaded_transactions:
                 initial_facts.add('tx_data_loaded')
             if context.current_view in ('transactions', 'transaction_detail'):
@@ -359,8 +368,15 @@ def build_workflow_plan(
                 'proposed_targets': [],
             }
         days = intent.time_range_days or 7
+        min_amount_minor = intent.filters.get('min_amount_minor')
         from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        all_failed_in_range = repo.list_transactions(workspace_id, status='failed', from_iso=from_iso, limit=200)
+        all_failed_in_range = repo.list_transactions(
+            workspace_id,
+            status='failed',
+            from_iso=from_iso,
+            min_amount_minor=min_amount_minor,
+            limit=200,
+        )
         eligible = [tx for tx in all_failed_in_range if not tx.get('ticket_id')]
         already_ticketed = len(all_failed_in_range) - len(eligible)
         excluded_summary = {
@@ -419,7 +435,7 @@ def build_workflow_plan(
         goal_facts = frozenset()
 
     planner_actions = [spec.to_planner_action() for spec in ACTION_SPECS]
-    step_names = plan(frozenset(initial_facts), goal_facts, planner_actions, role)
+    step_names, _, explored_states = plan_with_diagnostics(frozenset(initial_facts), goal_facts, planner_actions, role)
 
     if step_names is None:
         return {
@@ -450,6 +466,7 @@ def build_workflow_plan(
         'goal_facts': sorted(goal_facts),
         'steps': steps,
         'total_cost': total_cost,
+        'explored_states': explored_states,
         'requires_approval': requires_approval,
         'target_transaction_ids': target_tx_ids,
         'proposed_targets': proposed_targets,

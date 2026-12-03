@@ -417,6 +417,8 @@ class Repository:
         to_iso: str | None = None,
         search: str | None = None,
         unresolved_only: bool = False,
+        min_amount_minor: int | None = None,
+        max_amount_minor: int | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -436,6 +438,12 @@ class Repository:
             if to_iso:
                 clauses.append('t.created_at < ?')
                 params.append(to_iso)
+            if min_amount_minor is not None:
+                clauses.append('t.amount_minor >= ?')
+                params.append(min_amount_minor)
+            if max_amount_minor is not None:
+                clauses.append('t.amount_minor <= ?')
+                params.append(max_amount_minor)
             if search:
                 clauses.append('(LOWER(t.reference) LIKE ? OR LOWER(t.customer_label) LIKE ? OR LOWER(COALESCE(t.failure_code, \'\')) LIKE ?)')
                 term = f'%{search.strip().lower()}%'

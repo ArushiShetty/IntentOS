@@ -472,6 +472,16 @@ class SupabaseRepository:
         resp.raise_for_status()
         return resp.json()[0]
 
+    def get_monthly_report_summary(self, workspace_id: str, from_iso: str, to_iso: str) -> dict[str, Any]:
+        resp = self._request(
+            'POST',
+            '/rpc/get_monthly_report_summary',
+            json_body={'p_workspace_id': workspace_id, 'p_from': from_iso, 'p_to': to_iso},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
     def add_run_event(self, run_id: str, action: str, status: str, detail: dict[str, Any]) -> dict[str, Any]:
         resp = self._request(
             'POST',

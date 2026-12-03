@@ -367,26 +367,23 @@ def _execute_step(
         date_from = filters.get('date_from') or default_from
         date_to = filters.get('date_to') or default_to
         period_label = filters.get('period_label') or default_label
-        txs = repo.list_transactions(ws_id, from_iso=date_from, to_iso=date_to, limit=200)
-        status_counts = Counter(tx['status'] for tx in txs)
-        failure_counts = Counter(tx['failure_code'] for tx in txs if tx['status'] == 'failed' and tx.get('failure_code'))
-        total_minor = sum(tx['amount_minor'] for tx in txs)
-        succeeded_minor = sum(tx['amount_minor'] for tx in txs if tx['status'] == 'succeeded')
-        failed_minor = sum(tx['amount_minor'] for tx in txs if tx['status'] == 'failed')
+        summary = repo.get_monthly_report_summary(ws_id, date_from, date_to)
+        total_tx = int(summary.get('total_transactions', 0))
+        succeeded_minor = int(summary.get('succeeded_amount_minor', 0))
         report = {
             'date_from': date_from,
             'date_to': date_to,
             'period_label': period_label,
-            'total_transactions': len(txs),
-            'total_amount_minor': total_minor,
+            'total_transactions': total_tx,
+            'total_amount_minor': int(summary.get('total_amount_minor', 0)),
             'succeeded_amount_minor': succeeded_minor,
-            'failed_amount_minor': failed_minor,
+            'failed_amount_minor': int(summary.get('failed_amount_minor', 0)),
             'currency': 'INR',
-            'status_breakdown': dict(status_counts),
-            'failure_codes': dict(failure_counts),
+            'status_breakdown': summary.get('status_breakdown', {}),
+            'failure_codes': summary.get('failure_codes', {}),
         }
         bag['report'] = report
-        return {'period_label': period_label, 'total_transactions': len(txs), 'succeeded_amount_minor': succeeded_minor}
+        return {'period_label': period_label, 'total_transactions': total_tx, 'succeeded_amount_minor': succeeded_minor}
 
     if action_name == 'generate_csv_report':
         rep = bag.get('report') or {}

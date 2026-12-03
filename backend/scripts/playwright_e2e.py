@@ -27,11 +27,10 @@ def _cleanup_extra_tickets() -> None:
     sb_url = os.environ['SUPABASE_URL'].rstrip('/')
     srv = os.environ['SUPABASE_SERVICE_ROLE_KEY']
     h = {'apikey': srv, 'Authorization': f'Bearer {srv}'}
-    rows = httpx.get(f'{sb_url}/rest/v1/tickets?select=id,transactions(reference)', headers=h, timeout=10).json()
+    rows = httpx.get(f'{sb_url}/rest/v1/tickets?select=id', headers=h, timeout=15).json()
     for tk in rows:
-        ref = (tk.get('transactions') or {}).get('reference')
-        if ref not in ('PAY-SYN-1002', 'PAY-SYN-1004', 'PAY-SYN-1008'):
-            httpx.delete(f'{sb_url}/rest/v1/tickets?id=eq.{tk["id"]}', headers=h, timeout=10)
+        if not tk['id'].startswith('30000000-0000-4000-8000-'):
+            httpx.delete(f'{sb_url}/rest/v1/tickets?id=eq.{tk["id"]}', headers=h, timeout=15)
 
 
 def _login_ui(page, email: str) -> None:

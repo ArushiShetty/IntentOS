@@ -363,20 +363,18 @@ def create_app(db_path: str | None = None) -> FastAPI:
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
         date_from, date_to, period_label = _resolve_report_bounds(from_iso, to_iso, days)
-        txs = repo.list_transactions(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200)
-        status_counts = Counter(tx['status'] for tx in txs)
-        failure_counts = Counter(tx['failure_code'] for tx in txs if tx['status'] == 'failed' and tx.get('failure_code'))
+        summary = repo.get_monthly_report_summary(actor.workspace_id, date_from, date_to)
         return {
             'date_from': date_from,
             'date_to': date_to,
             'period_label': period_label,
-            'total_transactions': len(txs),
-            'total_amount_minor': sum(tx['amount_minor'] for tx in txs),
-            'succeeded_amount_minor': sum(tx['amount_minor'] for tx in txs if tx['status'] == 'succeeded'),
-            'failed_amount_minor': sum(tx['amount_minor'] for tx in txs if tx['status'] == 'failed'),
+            'total_transactions': summary.get('total_transactions', 0),
+            'total_amount_minor': summary.get('total_amount_minor', 0),
+            'succeeded_amount_minor': summary.get('succeeded_amount_minor', 0),
+            'failed_amount_minor': summary.get('failed_amount_minor', 0),
             'currency': 'INR',
-            'status_breakdown': dict(status_counts),
-            'failure_codes': dict(failure_counts),
+            'status_breakdown': summary.get('status_breakdown', {}),
+            'failure_codes': summary.get('failure_codes', {}),
             'csv_path': f'/reports/monthly.csv?from={date_from}&to={date_to}',
         }
 

@@ -17,7 +17,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+load_dotenv(Path(__file__).resolve().parents[1] / '.env')
 
 from app.repository import DEMO_WORKSPACE_ID, Repository
 
@@ -116,7 +119,7 @@ def generate_dataset(workspace_mode: str = 'demo') -> dict[str, Any]:
     op_id = '10000000-0000-4000-8000-000000000002'
     tk_rows = []
     if workspace_mode == 'demo':
-        for idx, (tx_id, ref, f_code) in enumerate(failed_tx_ids[:197], start=4):
+        for idx, (tx_id, ref, f_code) in enumerate(failed_tx_ids[:197], start=100):
             tk_id = f'30000000-0000-4000-8000-{idx:012d}'
             t_status = 'resolved' if idx % 3 == 0 else 'open'
             tk_rows.append((
@@ -210,7 +213,7 @@ def seed_supabase(workspace_mode: str = 'demo') -> dict[str, int]:
     with httpx.Client(timeout=30.0) as client:
         if workspace_mode == 'benchmark':
             client.post(
-                f'{url}/rest/v1/workspaces',
+                f'{url}/rest/v1/workspaces?on_conflict=id',
                 headers=headers,
                 json=[{'id': BENCHMARK_WORKSPACE_ID, 'name': 'Scale Benchmark Workspace (10k)'}],
             ).raise_for_status()
@@ -224,36 +227,66 @@ def seed_supabase(workspace_mode: str = 'demo') -> dict[str, int]:
             for r in data['tx_rows']
         ]
         for start in range(0, len(tx_dicts), 500):
-            client.post(f'{url}/rest/v1/transactions', headers=headers, json=tx_dicts[start:start + 500]).raise_for_status()
+            client.post(
+                f'{url}/rest/v1/transactions?on_conflict=workspace_id,reference',
+                headers=headers,
+                json=tx_dicts[start:start + 500],
+            ).raise_for_status()
 
         prod_dicts = [
             {
                 'id': r[0], 'workspace_id': r[1], 'sku': r[2], 'name': r[3], 'category': r[4],
                 'monthly_price_minor': r[5], 'currency': r[6], 'availability': r[7],
-                'stock_quantity': r[8], 'description': r[9], 'specs_json': json.loads(r[10]),
+                'stock_quantity': r[8], 'description': r[9], 'specs': json.loads(r[10]),
                 'settlement_sla_hours': r[11], 'transaction_fee_bps': r[12],
                 'supported_rails': r[13], 'fraud_shield_included': bool(r[14]), 'created_at': r[15],
             }
             for r in data['prod_rows']
         ]
         for start in range(0, len(prod_dicts), 500):
-            client.post(f'{url}/rest/v1/products', headers=headers, json=prod_dicts[start:start + 500]).raise_for_status()
+            client.post(
+                f'{url}/rest/v1/products?on_conflict=workspace_id,sku',
+                headers=headers,
+                json=prod_dicts[start:start + 500],
+            ).raise_for_status()
+
+        m_resp = client.get(
+            f'{url}/rest/v1/memberships?workspace_id=eq.{DEMO_WORKSPACE_ID}&role=eq.operator&select=user_id&limit=1',
+            headers={'apikey': key, 'Authorization': f'Bearer {key}'},
+        )
+        m_resp.raise_for_status()
+        m_rows = m_resp.json()
+        real_op_id = m_rows[0]['user_id'] if m_rows else None
 
         tk_dicts = [
             {
                 'id': r[0], 'workspace_id': r[1], 'transaction_id': r[2], 'summary': r[3],
-                'status': r[4], 'created_by': r[5], 'created_at': r[6],
+                'status': r[4], 'created_by': real_op_id or r[5], 'created_at': r[6],
             }
             for r in data['tk_rows']
         ]
         for start in range(0, len(tk_dicts), 500):
-            client.post(f'{url}/rest/v1/tickets', headers=headers, json=tk_dicts[start:start + 500]).raise_for_status()
+            client.post(
+                f'{url}/rest/v1/tickets?on_conflict=workspace_id,transaction_id',
+                headers=headers,
+                json=tk_dicts[start:start + 500],
+            ).raise_for_status()
 
-    return {
-        'transactions_inserted_or_ignored': len(data['tx_rows']),
-        'products_inserted_or_ignored': len(data['prod_rows']),
-        'tickets_inserted_or_ignored': len(data['tk_rows']),
-    }
+        ws_id = data['workspace_id']
+        counts: dict[str, int] = {}
+        count_headers = {
+            'apikey': key,
+            'Authorization': f'Bearer {key}',
+            'Prefer': 'count=exact',
+            'Range': '0-0',
+        }
+        for table in ('transactions', 'products', 'tickets'):
+            r = client.get(f'{url}/rest/v1/{table}?workspace_id=eq.{ws_id}&select=id', headers=count_headers)
+            r.raise_for_status()
+            cr = r.headers.get('content-range', '0/0')
+            counts[table] = int(cr.split('/')[-1]) if '/' in cr and cr.split('/')[-1].isdigit() else 0
+
+    return counts
 
 
 def main() -> int:

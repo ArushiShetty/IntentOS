@@ -914,6 +914,51 @@ class Repository:
         finally:
             self._close(conn)
 
+    def get_monthly_report_summary(self, workspace_id: str, from_iso: str, to_iso: str) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            agg = conn.execute(
+                """
+                SELECT
+                  COUNT(*) AS total_transactions,
+                  COALESCE(SUM(amount_minor), 0) AS total_amount_minor,
+                  COALESCE(SUM(CASE WHEN status = 'succeeded' THEN amount_minor ELSE 0 END), 0) AS succeeded_amount_minor,
+                  COALESCE(SUM(CASE WHEN status = 'failed' THEN amount_minor ELSE 0 END), 0) AS failed_amount_minor
+                FROM transactions
+                WHERE workspace_id = ? AND created_at >= ? AND created_at < ?
+                """,
+                (workspace_id, from_iso, to_iso),
+            ).fetchone()
+            status_rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS cnt
+                FROM transactions
+                WHERE workspace_id = ? AND created_at >= ? AND created_at < ?
+                GROUP BY status
+                """,
+                (workspace_id, from_iso, to_iso),
+            ).fetchall()
+            failure_rows = conn.execute(
+                """
+                SELECT failure_code, COUNT(*) AS cnt
+                FROM transactions
+                WHERE workspace_id = ? AND created_at >= ? AND created_at < ?
+                  AND status = 'failed' AND failure_code IS NOT NULL
+                GROUP BY failure_code
+                """,
+                (workspace_id, from_iso, to_iso),
+            ).fetchall()
+            return {
+                'total_transactions': int(agg['total_transactions']),
+                'total_amount_minor': int(agg['total_amount_minor']),
+                'succeeded_amount_minor': int(agg['succeeded_amount_minor']),
+                'failed_amount_minor': int(agg['failed_amount_minor']),
+                'status_breakdown': {r['status']: int(r['cnt']) for r in status_rows},
+                'failure_codes': {r['failure_code']: int(r['cnt']) for r in failure_rows},
+            }
+        finally:
+            self._close(conn)
+
     @staticmethod
     def _decode_run(row: dict[str, Any]) -> dict[str, Any]:
         row['intent'] = json.loads(row.pop('intent_json'))

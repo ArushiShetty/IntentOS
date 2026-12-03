@@ -38,6 +38,24 @@ def current_calendar_month_bounds(now: datetime | None = None) -> tuple[str, str
     return first_this_month.isoformat(), first_next_month.isoformat(), label
 
 
+_MONTH_NAMES = {
+    'january': 1, 'february': 2, 'march': 3, 'april': 4, 'may': 5, 'june': 6,
+    'july': 7, 'august': 8, 'september': 9, 'october': 10, 'november': 11, 'december': 12,
+}
+
+
+def specific_calendar_month_bounds(year: int, month: int) -> tuple[str, str, str]:
+    """Return (inclusive_start_iso, exclusive_end_iso, human_label) for a specific calendar month in UTC."""
+    first_month = datetime(year, month, 1, tzinfo=timezone.utc)
+    if month == 12:
+        first_next = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        first_next = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+    last_day = first_next.fromordinal(first_next.toordinal() - 1)
+    label = f'{first_month.strftime("%Y-%m-%d")} to {last_day.strftime("%Y-%m-%d")}'
+    return first_month.isoformat(), first_next.isoformat(), label
+
+
 class IntentContextInput(BaseModel):
     current_view: str = 'overview'
     transaction_id: str | None = None
@@ -115,6 +133,11 @@ _REF_PATTERN = re.compile(r'\b([A-Z]{2,8}-[A-Z0-9]{2,12}-\d+)\b', re.IGNORECASE)
 _DAYS_PATTERN = re.compile(r'\b(\d{1,3}|seven)\s*days?\b', re.IGNORECASE)
 _PRICE_PATTERN = re.compile(r'(?:under|below|less than|<=?)\s*[₹rs.\s]*(\d[\d,]*)', re.IGNORECASE)
 _MIN_AMOUNT_PATTERN = re.compile(r'(?:above|over|greater than|more than|>=?)\s*[₹rs.\s]*(\d[\d,]*)', re.IGNORECASE)
+_MONTH_YEAR_PATTERN = re.compile(
+    r'\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(20\d{2})\b',
+    re.IGNORECASE,
+)
+_MERCHANT_PATTERN = re.compile(r'\b(?:from|merchant)\s+([a-z0-9][a-z0-9\s&\.\-]{1,40})$', re.IGNORECASE)
 _GENAI_CLIENTS: dict[str, genai.Client] = {}
 
 
@@ -232,6 +255,24 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['product_comparison'],
         }
 
+    month_year_match = _MONTH_YEAR_PATTERN.search(text)
+    if month_year_match and 'report' in lower:
+        month_num = _MONTH_NAMES[month_year_match.group(1).lower()]
+        year_num = int(month_year_match.group(2))
+        return {
+            'objective': 'monthly_report',
+            'target_service': 'reports',
+            'target_entities': ['transactions', 'reports'],
+            'filters': {
+                'period': 'custom_month',
+                'month': month_num,
+                'year': year_num,
+                'export_csv': 'export' in lower,
+            },
+            'write_intent': False,
+            'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
+        }
+
     if lower in (
         "prepare a report using last month's data",
         'prepare a report using last month data',
@@ -271,6 +312,23 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['tickets_list'],
         }
 
+    if ref_match and ('create' in lower or 'open' in lower) and 'ticket' in lower:
+        ref_code = ref_match.group(1).upper()
+        return {
+            'objective': 'triage_failed_payments',
+            'target_service': 'tickets',
+            'target_entities': ['transactions', 'tickets'],
+            'transaction_reference': ref_code,
+            'filters': {
+                'status': 'failed',
+                'unresolved_only': True,
+                'transaction_reference': ref_code,
+            },
+            'time_range_days': 365,
+            'write_intent': True,
+            'required_outputs': ['failed_payments', 'created_tickets'],
+        }
+
     if ('create' in lower or 'open' in lower) and 'ticket' in lower and ('failed' in lower or 'without' in lower):
         days = _parse_days_match(days_match.group(1)) if days_match else 7
         min_minor = int(min_amt_match.group(1).replace(',', '')) * 100 if min_amt_match else None
@@ -286,6 +344,50 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'time_range_days': days,
             'write_intent': True,
             'required_outputs': ['failed_payments', 'created_tickets'],
+        }
+
+    if min_amt_match and ('payment' in lower or 'transaction' in lower) and 'ticket' not in lower:
+        status = 'failed' if 'failed' in lower else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else 'all')
+        min_minor = int(min_amt_match.group(1).replace(',', '')) * 100
+        days = _parse_days_match(days_match.group(1)) if days_match else None
+        return {
+            'objective': 'filter_payments',
+            'target_service': 'transactions',
+            'target_entities': ['transactions'],
+            'filters': {'status': status, 'min_amount_minor': min_minor},
+            'time_range_days': days,
+            'write_intent': False,
+            'required_outputs': ['filtered_transactions'],
+        }
+
+    merchant_match = _MERCHANT_PATTERN.search(lower)
+    if (
+        merchant_match
+        and ('payment' in lower or 'transaction' in lower)
+        and 'ticket' not in lower
+        and not merchant_match.group(1).strip().startswith(('last ', 'this ', 'past ', 'yesterday', 'today', '20'))
+    ):
+        merchant_q = merchant_match.group(1).strip()
+        status = 'failed' if 'failed' in lower else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else 'all')
+        return {
+            'objective': 'filter_payments',
+            'target_service': 'transactions',
+            'target_entities': ['transactions'],
+            'filters': {'status': status, 'search': merchant_q},
+            'write_intent': False,
+            'required_outputs': ['filtered_transactions'],
+        }
+
+    if ('ticket' in lower and ('this payment' in lower or ref_match)) and 'create' not in lower:
+        return {
+            'objective': 'investigate_payment',
+            'target_service': 'transactions',
+            'target_entities': ['transaction', 'ticket'],
+            'transaction_id': None if ref_match else context.transaction_id,
+            'transaction_reference': ref_match.group(1).upper() if ref_match else context.transaction_reference,
+            'filters': {},
+            'write_intent': False,
+            'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
         }
 
     if lower in (
@@ -551,6 +653,15 @@ def interpret_intent(
             candidate['clarification_needed'] = False
             candidate['clarification_type'] = None
             candidate['clarification_question'] = None
+    elif obj == 'triage_failed_payments':
+        explicit_ref_match = _REF_PATTERN.search(cleaned)
+        ref_code = (
+            explicit_ref_match.group(1).upper()
+            if explicit_ref_match
+            else candidate.get('transaction_reference')
+        )
+        candidate['transaction_id'] = None
+        candidate['transaction_reference'] = ref_code
     else:
         # Never leak selected payment context into non-payment objectives
         candidate['transaction_id'] = None
@@ -565,6 +676,11 @@ def interpret_intent(
             filters['date_from'] = context.report_date_from
             filters['date_to'] = context.report_date_to
             filters['period_label'] = f'{context.report_date_from[:10]} to {context.report_date_to[:10]}'
+        elif filters.get('period') == 'custom_month' and filters.get('year') and filters.get('month'):
+            start_iso, end_iso, label = specific_calendar_month_bounds(int(filters['year']), int(filters['month']))
+            filters['date_from'] = start_iso
+            filters['date_to'] = end_iso
+            filters['period_label'] = label
         elif filters.get('period') == 'current_calendar_month':
             start_iso, end_iso, label = current_calendar_month_bounds()
             filters['date_from'] = start_iso

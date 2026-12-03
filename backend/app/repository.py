@@ -72,6 +72,7 @@ class Repository:
 
     def _connect(self) -> sqlite3.Connection:
         if self._memory_conn is not None:
+            self._lock.acquire()
             conn = self._memory_conn
         else:
             conn = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -80,7 +81,9 @@ class Repository:
         return conn
 
     def _close(self, conn: sqlite3.Connection) -> None:
-        if self._memory_conn is None:
+        if self._memory_conn is not None:
+            self._lock.release()
+        else:
             conn.close()
 
     def _init_schema(self) -> None:
@@ -772,19 +775,44 @@ class Repository:
         finally:
             self._close(conn)
 
-    def list_runs(self, workspace_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+    def list_runs(
+        self,
+        workspace_id: str,
+        actor_id: str | None = None,
+        status: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
+            clauses = ['r.workspace_id = ?']
+            params: list[Any] = [workspace_id]
+            if actor_id:
+                clauses.append('r.actor_id = ?')
+                params.append(actor_id)
+            if status and status != 'all':
+                clauses.append('r.status = ?')
+                params.append(status)
+            if from_iso:
+                clauses.append('r.created_at >= ?')
+                params.append(from_iso)
+            if to_iso:
+                clauses.append('r.created_at < ?')
+                params.append(to_iso)
+            where_sql = ' AND '.join(clauses)
+            params.extend([max(1, min(limit, 100)), max(0, offset)])
             rows = conn.execute(
-                """
+                f"""
                 SELECT r.*, u.name AS actor_name, u.email AS actor_email
                 FROM runs r
                 JOIN users u ON u.id = r.actor_id
-                WHERE r.workspace_id = ?
+                WHERE {where_sql}
                 ORDER BY r.created_at DESC
                 LIMIT ? OFFSET ?
                 """,
-                (workspace_id, max(1, min(limit, 100)), max(0, offset)),
+                params,
             ).fetchall()
             return [self._decode_run(dict(r)) for r in rows]
         finally:

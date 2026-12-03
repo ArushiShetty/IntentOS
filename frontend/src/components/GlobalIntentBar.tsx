@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { api } from '../api';
 import { dispatchUiActions, type UiDispatchHandlers } from '../uiDispatcher';
@@ -43,6 +43,12 @@ export function GlobalIntentBar({
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'info' | 'gate' | 'danger'; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!busy) {
+      setNotice(null);
+    }
+  }, [currentRoute]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

@@ -52,7 +52,14 @@ Presentation components (`LandingPage.tsx`, `AuthGate.tsx`, `GlobalIntentBar.tsx
 - `POST /runs/{id}/approve-and-execute` `{ idempotency_key?, simulate_transient_failure? }` → `{ run, events }`
 - `POST /runs/{id}/execute` `{ idempotency_key?, simulate_transient_failure? }` → `{ run, events }`
 - `POST /runs/{id}/ui-ack` `{ confirmed_actions, route, selected_transaction_id, detail_open }` → `{ run, events }`
-- `GET /runs?limit=20&offset=0` & `GET /runs/{id}` → `{ run, events }`
+- `GET /runs?status=&from=&to=&limit=20&offset=0` & `GET /runs/{id}` → `{ run, events }`
+  - **Role-aware audit scope**: `viewer` and `operator` receive only their own runs (`actor_id = user_id`); `admin` receives workspace-wide runs.
+  - **Manual mutation audit**: `POST /tickets` and `PATCH /tickets/{id}` also create immutable audit runs (`objective: 'manual_create_ticket' | 'manual_update_ticket'`).
+- **Execution Inspector (`WorkflowPlan` fields)**:
+  - `explored_states`: integer count of Dijkstra states expanded
+  - `available_actions_count`: integer count of actions permitted for the actor's role
+  - `eliminated_steps`: array of `{ action, reason }` showing RBAC-filtered or context-skipped actions
+  - `permission_decision`: `{ role, allowed, write_intent, reason }`
 
 ## 5. Allowlisted `UiActionType` Values
 

@@ -234,6 +234,33 @@ def create_app(db_path: str | None = None) -> FastAPI:
         items = repo.list_tickets(actor.workspace_id, status=status_filter, search=search, limit=limit, offset=offset)
         return {'workspace_id': actor.workspace_id, 'items': items, 'limit': limit, 'offset': offset}
 
+    def _record_manual_audit(actor: ActorContext, action: str, target_id: str, summary: str, detail: dict[str, Any]) -> None:
+        """Persist manual business mutations in the unified audit trail."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        intent_payload = {
+            'raw_text': summary,
+            'objective': action,
+            'target_service': 'tickets',
+            'parser_source': 'manual_ui',
+        }
+        plan_payload = {
+            'status': 'planned',
+            'steps': [{'name': action, 'label': summary, 'action_type': 'business', 'cost': 1}],
+            'total_cost': 1,
+            'requires_approval': False,
+        }
+        run = repo.create_run(
+            workspace_id=actor.workspace_id,
+            actor_id=actor.user_id,
+            intent=intent_payload,
+            plan=plan_payload,
+            plan_hash=compute_plan_hash(plan_payload),
+            status='completed',
+            expires_at=now_iso,
+        )
+        repo.finish_run(actor.workspace_id, run['id'], 'completed', {'target_id': target_id, **detail})
+        repo.add_run_event(run['id'], action, 'server_verified', {'layer': 'server_data', **detail})
+
     @app.post('/tickets', status_code=status.HTTP_201_CREATED)
     def create_ticket(body: CreateTicketRequest, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         require_write_role(actor)
@@ -253,6 +280,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
         verified = repo.get_ticket(actor.workspace_id, created['id'])
         if not verified:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail='Ticket verification read-back failed.')
+        _record_manual_audit(
+            actor,
+            'manual_create_ticket',
+            verified['id'],
+            f'Manual ticket created for {tx["reference"]}',
+            {'ticket_id': verified['id'], 'transaction_reference': tx['reference']},
+        )
         return {'ticket': verified, 'verified': True}
 
     @app.patch('/tickets/{ticket_id}')
@@ -265,6 +299,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
         updated = repo.update_ticket_status(actor.workspace_id, ticket_id, body.status)
         if not updated:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Ticket not found in workspace.')
+        _record_manual_audit(
+            actor,
+            'manual_update_ticket',
+            updated['id'],
+            f'Manual ticket status updated to {body.status}',
+            {'ticket_id': updated['id'], 'status': body.status},
+        )
         return {'ticket': updated, 'verified': True}
 
     # --- Products ---
@@ -506,24 +547,38 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get('/runs')
     def list_runs(
+        status_filter: str | None = Query(default=None, alias='status'),
+        from_iso: str | None = Query(default=None, alias='from'),
+        to_iso: str | None = Query(default=None, alias='to'),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
-        return {'workspace_id': actor.workspace_id, 'items': repo.list_runs(actor.workspace_id, limit=limit, offset=offset)}
+        # Admins see workspace-wide audit history; operators and viewers see only their own runs.
+        actor_scope = None if actor.role == 'admin' else actor.user_id
+        items = repo.list_runs(
+            actor.workspace_id,
+            actor_id=actor_scope,
+            status=status_filter,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            limit=limit,
+            offset=offset,
+        )
+        return {'workspace_id': actor.workspace_id, 'scope': 'workspace' if actor_scope is None else 'self', 'items': items}
 
     @app.get('/runs/{run_id}')
     def get_run(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         run = repo.get_run(actor.workspace_id, run_id)
-        if not run:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+        if not run or (actor.role != 'admin' and run['actor_id'] != actor.user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
         return {'run': run, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
     @app.get('/runs/{run_id}/events')
     def get_run_events(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         run = repo.get_run(actor.workspace_id, run_id)
-        if not run:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+        if not run or (actor.role != 'admin' and run['actor_id'] != actor.user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
         return {'run_id': run_id, 'items': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
     return app

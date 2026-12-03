@@ -10,9 +10,13 @@ interface HistoryViewProps {
 
 const OBJECTIVE_TITLES: Record<string, string> = {
   investigate_payment: 'Investigate Failed Payment',
+  filter_payments: 'Filter Payments',
   triage_failed_payments: 'Triage Unresolved Failed Payments',
+  list_tickets: 'Support Tickets',
   monthly_report: 'Monthly Operations Report',
   compare_products: 'Compare Three Products',
+  manual_create_ticket: 'Manual Ticket Created',
+  manual_update_ticket: 'Manual Ticket Updated',
   unsupported: 'Unsupported Request',
 };
 
@@ -47,6 +51,9 @@ export function HistoryView({ runs, actorDisplayName }: HistoryViewProps) {
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const [eventsByRun, setEventsByRun] = useState<Record<string, RunEvent[]>>({});
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+
+  const filteredRuns = statusFilter === 'all' ? runs : runs.filter((r) => r.status === statusFilter);
 
   async function toggleEvents(runId: string) {
     if (expandedRunId === runId) {
@@ -72,14 +79,31 @@ export function HistoryView({ runs, actorDisplayName }: HistoryViewProps) {
           <p className="eyebrow">AUDIT LOG</p>
           <h2>Workflow History</h2>
         </div>
-        <span className="badge neutral">{runs.length} recent run(s)</span>
+        <span className="badge neutral">{filteredRuns.length} run(s)</span>
       </div>
 
-      {runs.length === 0 ? (
-        <p className="muted-copy">No workflow runs recorded yet. Submit a goal in Intent Studio.</p>
+      <div className="filter-pills" style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.9rem' }}>
+        {(['all', 'completed', 'planned', 'blocked', 'failed'] as const).map((status) => (
+          <button
+            key={status}
+            type="button"
+            className={statusFilter === status ? 'btn-primary small-btn' : 'btn-ghost small-btn'}
+            onClick={() => setStatusFilter(status)}
+          >
+            {status === 'all' ? 'All' : STATUS_LABELS[status] || status}
+          </button>
+        ))}
+      </div>
+
+      {filteredRuns.length === 0 ? (
+        <p className="muted-copy">
+          {runs.length === 0
+            ? 'No workflow runs recorded yet. Submit a goal in Intent Studio.'
+            : 'No workflow runs match this status filter.'}
+        </p>
       ) : (
         <div className="run-history-list">
-          {runs.map((run) => {
+          {filteredRuns.map((run) => {
             const isOpen = expandedRunId === run.id;
             const events = eventsByRun[run.id] || [];
             return (

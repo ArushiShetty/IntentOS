@@ -423,3 +423,101 @@ def test_production_mode_disables_dev_auth_and_fault_simulation(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         execute_run(r2['id'], actor, app.state.repo, simulate_transient_failure=True)
     assert exc_info.value.status_code == 403
+
+
+def test_role_aware_audit_history_manual_mutations_and_generalized_intents():
+    client = TestClient(create_app(':memory:'))
+    admin_headers = _login(client, '10000000-0000-4000-8000-000000000001')
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    viewer_headers = _login(client, '10000000-0000-4000-8000-000000000003')
+
+    # Operator creates a run
+    op_int = client.post('/intents/interpret', headers=op_headers, json={'text': 'Show failed payments.'}).json()
+    op_run = client.post('/runs/plan', headers=op_headers, json={'intent': op_int, 'auto_execute_readonly': True}).json()['run']
+    assert 'eliminated_steps' in op_run['plan']
+    assert op_run['plan']['permission_decision']['allowed'] is True
+
+    # Viewer creates a run
+    vw_int = client.post('/intents/interpret', headers=viewer_headers, json={'text': 'Show open support tickets.'}).json()
+    vw_run = client.post('/runs/plan', headers=viewer_headers, json={'intent': vw_int, 'auto_execute_readonly': True}).json()['run']
+
+    # Viewer only sees own run; operator only sees own run; admin sees both
+    vw_runs = client.get('/runs', headers=viewer_headers).json()['items']
+    op_runs = client.get('/runs', headers=op_headers).json()['items']
+    adm_runs = client.get('/runs', headers=admin_headers).json()['items']
+    assert all(r['actor_id'] == '10000000-0000-4000-8000-000000000003' for r in vw_runs)
+    assert all(r['actor_id'] == '10000000-0000-4000-8000-000000000002' for r in op_runs)
+    assert {r['id'] for r in adm_runs} >= {op_run['id'], vw_run['id']}
+
+    # Viewer cannot inspect operator's run directly (anti-IDOR 404)
+    assert client.get(f'/runs/{op_run["id"]}', headers=viewer_headers).status_code == 404
+
+    # Manual ticket creation + update are audited as immutable runs
+    txs = client.get('/transactions', headers=op_headers).json()['items']
+    failed_no_ticket = next(t for t in txs if t['status'] == 'failed' and not t.get('ticket_id'))
+    created = client.post(
+        '/tickets',
+        headers=op_headers,
+        json={'transaction_id': failed_no_ticket['id'], 'summary': 'Manual audit test ticket'},
+    )
+    assert created.status_code == 201
+    tk_id = created.json()['ticket']['id']
+    assert client.patch(f'/tickets/{tk_id}', headers=op_headers, json={'status': 'resolved'}).status_code == 200
+
+    op_runs_after = client.get('/runs?status=completed', headers=op_headers).json()['items']
+    objectives = [r['intent']['objective'] for r in op_runs_after]
+    assert 'manual_create_ticket' in objectives
+    assert 'manual_update_ticket' in objectives
+
+    # Generalized intents:
+    # 1. Single-target triage on explicit reference
+    txs_fresh = client.get('/transactions', headers=op_headers).json()['items']
+    tx_target = next(t for t in txs_fresh if t['status'] == 'failed' and not t.get('ticket_id'))
+    i_single = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': f'Open {tx_target["reference"]} and create a support ticket if one does not exist.'},
+    ).json()
+    assert i_single['objective'] == 'triage_failed_payments'
+    assert i_single['transaction_reference'] == tx_target['reference']
+    p_single = client.post('/runs/plan', headers=op_headers, json={'intent': i_single}).json()['run']['plan']
+    assert p_single['target_transaction_ids'] == [tx_target['id']]
+
+    # 2. "Does this payment have a support ticket?" with active transaction context
+    i_has_tk = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Does this payment have a support ticket?',
+            'context': {'current_view': 'transaction_detail', 'transaction_id': tx_target['id']},
+        },
+    ).json()
+    assert i_has_tk['objective'] == 'investigate_payment'
+    assert i_has_tk['transaction_id'] == tx_target['id']
+
+    # 3. Merchant search
+    i_merch = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Find transactions from Acme.'},
+    ).json()
+    assert i_merch['objective'] == 'filter_payments'
+    assert i_merch['filters']['search'] == 'acme'
+
+    # 4. Explicit month/year report
+    i_nov = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Generate a report for November 2026.'},
+    ).json()
+    assert i_nov['objective'] == 'monthly_report'
+    assert i_nov['filters']['date_from'].startswith('2026-11-01')
+
+    # 5. Amount threshold filter
+    i_amt = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Find payments above ₹5,000.'},
+    ).json()
+    assert i_amt['objective'] == 'filter_payments'
+    assert i_amt['filters']['min_amount_minor'] == 500000

@@ -269,6 +269,69 @@ ACTION_SPECS: list[ActionSpec] = [
 SPEC_BY_NAME: dict[str, ActionSpec] = {spec.name: spec for spec in ACTION_SPECS}
 
 
+@dataclass(frozen=True)
+class ServiceDefinition:
+    """Declarative domain service adapter registered in IntentOS."""
+
+    service_id: str
+    display_name: str
+    route_view: str
+    supported_objectives: tuple[str, ...]
+    action_names: tuple[str, ...]
+    description: str
+
+
+SERVICE_REGISTRY: dict[str, ServiceDefinition] = {
+    'products': ServiceDefinition(
+        service_id='products',
+        display_name='Products',
+        route_view='products',
+        supported_objectives=('compare_products',),
+        action_names=('navigate_to_products', 'fetch_products', 'open_product_comparison'),
+        description='Product catalog search, filtering, and side-by-side comparison.',
+    ),
+    'transactions': ServiceDefinition(
+        service_id='transactions',
+        display_name='Payments',
+        route_view='transactions',
+        supported_objectives=('investigate_payment', 'filter_payments'),
+        action_names=(
+            'navigate_to_transactions',
+            'fetch_transaction_by_id',
+            'fetch_related_ticket',
+            'fetch_transactions',
+            'select_transaction',
+            'open_transaction_detail',
+            'apply_transaction_filters',
+        ),
+        description='Payment transaction inspection, filtering, and failure diagnosis.',
+    ),
+    'tickets': ServiceDefinition(
+        service_id='tickets',
+        display_name='Support',
+        route_view='tickets',
+        supported_objectives=('list_tickets', 'triage_failed_payments'),
+        action_names=(
+            'navigate_to_tickets',
+            'fetch_tickets',
+            'query_unresolved_failed',
+            'create_support_tickets_batch',
+            'verify_batch_tickets',
+            'finalize_support_handoff',
+        ),
+        description='Support ticket queue and approval-gated failed-payment triage.',
+    ),
+    'reports': ServiceDefinition(
+        service_id='reports',
+        display_name='Reports',
+        route_view='reports',
+        supported_objectives=('monthly_report',),
+        action_names=('navigate_to_reports', 'fetch_report_summary', 'open_monthly_report'),
+        description='Calendar-month operational metrics and CSV export.',
+    ),
+}
+
+
 def compute_plan_hash(plan_payload: dict[str, Any]) -> str:
     canonical = json.dumps(plan_payload, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
@@ -363,20 +426,63 @@ def build_workflow_plan(
                 'goal_facts': ['triage_complete'],
                 'steps': [],
                 'total_cost': 0,
+                'explored_states': 0,
+                'available_actions_count': len([s for s in ACTION_SPECS if role in s.roles]),
+                'eliminated_steps': [
+                    {'action': s.name, 'reason': f'Role "{role}" lacks write permission'}
+                    for s in ACTION_SPECS
+                    if role not in s.roles
+                ],
+                'permission_decision': {
+                    'role': role,
+                    'allowed': False,
+                    'write_intent': True,
+                    'reason': f'Role "{role}" is read-only and cannot execute write actions.',
+                },
                 'requires_approval': False,
                 'target_transaction_ids': [],
                 'proposed_targets': [],
             }
-        days = intent.time_range_days or 7
-        min_amount_minor = intent.filters.get('min_amount_minor')
-        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        all_failed_in_range = repo.list_transactions(
-            workspace_id,
-            status='failed',
-            from_iso=from_iso,
-            min_amount_minor=min_amount_minor,
-            limit=200,
-        )
+        if intent.transaction_reference:
+            tx_row = repo.get_transaction_by_reference(workspace_id, intent.transaction_reference)
+            if tx_row is None:
+                return {
+                    'status': 'no_path',
+                    'reason': f'Transaction "{intent.transaction_reference}" was not found in your authorized workspace.',
+                    'initial_facts': [],
+                    'goal_facts': ['triage_complete'],
+                    'steps': [],
+                    'total_cost': 0,
+                    'explored_states': 0,
+                    'requires_approval': False,
+                    'target_transaction_ids': [],
+                    'proposed_targets': [],
+                }
+            if tx_row.get('status') != 'failed':
+                return {
+                    'status': 'no_op_satisfied',
+                    'reason': f'Transaction {tx_row["reference"]} has status "{tx_row.get("status")}" (not failed). No support ticket needed.',
+                    'initial_facts': ['unresolved_batch_ready'],
+                    'goal_facts': ['triage_complete'],
+                    'steps': [],
+                    'total_cost': 0,
+                    'requires_approval': False,
+                    'target_transaction_ids': [],
+                    'proposed_targets': [],
+                    'excluded_summary': {'total_failed_in_range': 0, 'already_have_ticket': 0, 'eligible_without_ticket': 0},
+                }
+            all_failed_in_range = [tx_row]
+        else:
+            days = intent.time_range_days or 7
+            min_amount_minor = intent.filters.get('min_amount_minor')
+            from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            all_failed_in_range = repo.list_transactions(
+                workspace_id,
+                status='failed',
+                from_iso=from_iso,
+                min_amount_minor=min_amount_minor,
+                limit=200,
+            )
         eligible = [tx for tx in all_failed_in_range if not tx.get('ticket_id')]
         already_ticketed = len(all_failed_in_range) - len(eligible)
         excluded_summary = {
@@ -385,11 +491,12 @@ def build_workflow_plan(
             'eligible_without_ticket': len(eligible),
         }
         if len(eligible) == 0:
+            days_note = f' in the last {intent.time_range_days or 7} days' if not intent.transaction_reference else ''
             return {
                 'status': 'no_op_satisfied',
                 'reason': (
-                    f'No failed payments without support tickets found in the last {days} days '
-                    f'({already_ticketed} failed payments already have tickets). No write approval needed.'
+                    f'No failed payments without support tickets found{days_note} '
+                    f'({already_ticketed} failed payment(s) already have tickets). No write approval needed.'
                 ),
                 'initial_facts': ['unresolved_batch_ready'],
                 'goal_facts': ['triage_complete'],
@@ -459,6 +566,18 @@ def build_workflow_plan(
     total_cost = sum(step['cost'] for step in steps)
     requires_approval = any(step['requires_approval'] for step in steps)
 
+    eliminated_steps: list[dict[str, str]] = []
+    chosen_names = set(step_names)
+    for spec in ACTION_SPECS:
+        if role not in spec.roles:
+            eliminated_steps.append(
+                {'action': spec.name, 'reason': f'Filtered by RBAC: role "{role}" not in {sorted(spec.roles)}'}
+            )
+        elif spec.name not in chosen_names and spec.adds and spec.adds.issubset(initial_facts):
+            eliminated_steps.append(
+                {'action': spec.name, 'reason': f'Skipped by Dijkstra: context already satisfies {sorted(spec.adds)}'}
+            )
+
     return {
         'status': 'planned',
         'reason': None,
@@ -467,6 +586,14 @@ def build_workflow_plan(
         'steps': steps,
         'total_cost': total_cost,
         'explored_states': explored_states,
+        'available_actions_count': len([s for s in ACTION_SPECS if role in s.roles]),
+        'eliminated_steps': eliminated_steps,
+        'permission_decision': {
+            'role': role,
+            'allowed': True,
+            'write_intent': intent.write_intent,
+            'reason': f'Role "{role}" authorized for all {len(steps)} planned step(s).',
+        },
         'requires_approval': requires_approval,
         'target_transaction_ids': target_tx_ids,
         'proposed_targets': proposed_targets,

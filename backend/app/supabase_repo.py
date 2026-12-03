@@ -392,18 +392,32 @@ class SupabaseRepository:
         rows = resp.json()
         return rows[0] if rows else None
 
-    def list_runs(self, workspace_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
-        resp = self._request(
-            'GET',
-            '/runs',
-            params=[
-                ('workspace_id', f'eq.{workspace_id}'),
-                ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
-                ('order', 'created_at.desc'),
-                ('limit', str(max(1, min(limit, 100)))),
-                ('offset', str(max(0, offset))),
-            ],
-        )
+    def list_runs(
+        self,
+        workspace_id: str,
+        actor_id: str | None = None,
+        status: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
+            ('order', 'created_at.desc'),
+            ('limit', str(max(1, min(limit, 100)))),
+            ('offset', str(max(0, offset))),
+        ]
+        if actor_id:
+            params.append(('actor_id', f'eq.{actor_id}'))
+        if status and status != 'all':
+            params.append(('status', f'eq.{status}'))
+        if from_iso:
+            params.append(('created_at', f'gte.{from_iso}'))
+        if to_iso:
+            params.append(('created_at', f'lt.{to_iso}'))
+        resp = self._request('GET', '/runs', params=params)
         resp.raise_for_status()
         return resp.json()
 

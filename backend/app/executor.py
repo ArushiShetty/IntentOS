@@ -242,11 +242,15 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
                 'date_from': rep.get('date_from') or filters.get('date_from'),
                 'date_to': rep.get('date_to') or filters.get('date_to'),
                 'period_label': rep.get('period_label') or filters.get('period_label'),
+                'export_csv': bool(filters.get('export_csv')) if action_name == 'OPEN_REPORT' else False,
             },
         }
 
     if action_name == 'OPEN_SUPPORT':
-        return {'type': 'OPEN_SUPPORT', 'params': {'status': filters.get('status', 'all')}}
+        return {
+            'type': 'OPEN_SUPPORT',
+            'params': {'status': filters.get('status', 'all'), 'search': filters.get('search', '')},
+        }
 
     if action_name == 'SELECT_TICKETS':
         created_ids = [tk['id'] for tk in (bag.get('created_tickets') or [])]
@@ -288,8 +292,22 @@ def _execute_step(
     if action_name == 'fetch_transactions':
         days = intent.get('time_range_days')
         status_f = filters.get('status')
-        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat() if isinstance(days, int) and days > 0 else None
-        txs = repo.list_transactions(ws_id, status=status_f, from_iso=from_iso, limit=100)
+        from_iso = filters.get('date_from') or (
+            (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            if isinstance(days, int) and days > 0
+            else None
+        )
+        to_iso = filters.get('date_to')
+        txs = repo.list_transactions(
+            ws_id,
+            status=status_f,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            min_amount_minor=filters.get('min_amount_minor'),
+            max_amount_minor=filters.get('max_amount_minor'),
+            search=filters.get('search'),
+            limit=100,
+        )
         bag['transactions'] = txs
         return {'count': len(txs), 'status_filter': status_f or 'all', 'time_range_days': days}
 
@@ -297,16 +315,24 @@ def _execute_step(
         approved_ids = set(plan_obj.get('target_transaction_ids') or [])
         days = intent.get('time_range_days') or 7
         from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        unresolved = repo.list_transactions(ws_id, status='failed', from_iso=from_iso, unresolved_only=True, limit=200)
+        unresolved = repo.list_transactions(
+            ws_id,
+            status='failed',
+            from_iso=from_iso,
+            unresolved_only=True,
+            min_amount_minor=filters.get('min_amount_minor'),
+            limit=200,
+        )
         scoped = [tx for tx in unresolved if tx['id'] in approved_ids]
         bag['unresolved_failed'] = scoped
         return {'approved_scope_count': len(approved_ids), 'eligible_count': len(scoped), 'references': [tx['reference'] for tx in scoped]}
 
     if action_name == 'fetch_tickets':
         st = filters.get('status') or 'all'
-        tks = repo.list_tickets(ws_id, status=st, limit=50)
+        search_q = filters.get('search')
+        tks = repo.list_tickets(ws_id, status=st, search=search_q, limit=50)
         bag['tickets'] = tks
-        return {'count': len(tks), 'status_filter': st}
+        return {'count': len(tks), 'status_filter': st, 'search': search_q or ''}
 
     if action_name == 'create_batch_tickets':
         require_write_role(actor)
@@ -341,26 +367,23 @@ def _execute_step(
         date_from = filters.get('date_from') or default_from
         date_to = filters.get('date_to') or default_to
         period_label = filters.get('period_label') or default_label
-        txs = repo.list_transactions(ws_id, from_iso=date_from, to_iso=date_to, limit=200)
-        status_counts = Counter(tx['status'] for tx in txs)
-        failure_counts = Counter(tx['failure_code'] for tx in txs if tx['status'] == 'failed' and tx.get('failure_code'))
-        total_minor = sum(tx['amount_minor'] for tx in txs)
-        succeeded_minor = sum(tx['amount_minor'] for tx in txs if tx['status'] == 'succeeded')
-        failed_minor = sum(tx['amount_minor'] for tx in txs if tx['status'] == 'failed')
+        summary = repo.get_monthly_report_summary(ws_id, date_from, date_to)
+        total_tx = int(summary.get('total_transactions', 0))
+        succeeded_minor = int(summary.get('succeeded_amount_minor', 0))
         report = {
             'date_from': date_from,
             'date_to': date_to,
             'period_label': period_label,
-            'total_transactions': len(txs),
-            'total_amount_minor': total_minor,
+            'total_transactions': total_tx,
+            'total_amount_minor': int(summary.get('total_amount_minor', 0)),
             'succeeded_amount_minor': succeeded_minor,
-            'failed_amount_minor': failed_minor,
+            'failed_amount_minor': int(summary.get('failed_amount_minor', 0)),
             'currency': 'INR',
-            'status_breakdown': dict(status_counts),
-            'failure_codes': dict(failure_counts),
+            'status_breakdown': summary.get('status_breakdown', {}),
+            'failure_codes': summary.get('failure_codes', {}),
         }
         bag['report'] = report
-        return {'period_label': period_label, 'total_transactions': len(txs), 'succeeded_amount_minor': succeeded_minor}
+        return {'period_label': period_label, 'total_transactions': total_tx, 'succeeded_amount_minor': succeeded_minor}
 
     if action_name == 'generate_csv_report':
         rep = bag.get('report') or {}

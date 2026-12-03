@@ -97,6 +97,7 @@ export interface IntentContext {
   transaction_id?: string | null;
   transaction_reference?: string | null;
   loaded_transactions?: boolean;
+  context_loaded_at?: string;
   product_ids?: string[];
   report_date_from?: string;
   report_date_to?: string;

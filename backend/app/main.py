@@ -30,6 +30,7 @@ from app.intent import (
     interpret_intent,
     previous_calendar_month_bounds,
 )
+from app.ratelimit import SlidingWindowRateLimiter
 from app.registry import build_workflow_plan, compute_plan_hash
 from app.repository import DuplicateTicketError, Repository
 from app.supabase_repo import SupabaseRepository, is_supabase_configured
@@ -102,7 +103,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
         repo = Repository(db_path=db_path)
         db_backend = 'sqlite_dev'
 
-    app = FastAPI(title='IntentOS', version='0.5.0')
+    rate_limiter = SlidingWindowRateLimiter(max_requests=180, window_seconds=60)
+    app = FastAPI(title='IntentOS', version='0.6.0')
     app.state.repo = repo
     app.state.db_backend = db_backend
     app.add_middleware(
@@ -110,11 +112,21 @@ def create_app(db_path: str | None = None) -> FastAPI:
         allow_origins=_parse_origins(os.getenv('FRONTEND_ORIGIN')),
         allow_methods=['GET', 'POST', 'PATCH', 'OPTIONS'],
         allow_headers=['Authorization', 'Content-Type', 'X-Workspace-Id'],
-        expose_headers=['X-IntentOS-Timing-Ms'],
+        expose_headers=['X-IntentOS-Timing-Ms', 'Retry-After'],
     )
 
     @app.middleware('http')
-    async def timing_middleware(request: Request, call_next):
+    async def timing_and_ratelimit_middleware(request: Request, call_next):
+        if request.method in ('POST', 'PATCH') and not request.url.path.startswith('/auth/'):
+            client_ip = request.client.host if request.client else 'unknown'
+            allowed, retry_after = rate_limiter.allow(f'{client_ip}:{request.url.path}')
+            if not allowed:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(
+                    status_code=429,
+                    content={'detail': 'Rate limit exceeded. Please retry shortly.'},
+                    headers={'Retry-After': str(retry_after)},
+                )
         t0 = time.perf_counter()
         response = await call_next(request)
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -182,6 +194,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
         to_iso: str | None = Query(default=None, alias='to'),
         search: str | None = Query(default=None),
         unresolved_only: bool = Query(default=False),
+        min_amount_minor: int | None = Query(default=None, ge=0),
+        max_amount_minor: int | None = Query(default=None, ge=0),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
@@ -193,6 +207,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
             to_iso=to_iso,
             search=search,
             unresolved_only=unresolved_only,
+            min_amount_minor=min_amount_minor,
+            max_amount_minor=max_amount_minor,
             limit=limit,
             offset=offset,
         )
@@ -218,6 +234,33 @@ def create_app(db_path: str | None = None) -> FastAPI:
         items = repo.list_tickets(actor.workspace_id, status=status_filter, search=search, limit=limit, offset=offset)
         return {'workspace_id': actor.workspace_id, 'items': items, 'limit': limit, 'offset': offset}
 
+    def _record_manual_audit(actor: ActorContext, action: str, target_id: str, summary: str, detail: dict[str, Any]) -> None:
+        """Persist manual business mutations in the unified audit trail."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        intent_payload = {
+            'raw_text': summary,
+            'objective': action,
+            'target_service': 'tickets',
+            'parser_source': 'manual_ui',
+        }
+        plan_payload = {
+            'status': 'planned',
+            'steps': [{'name': action, 'label': summary, 'action_type': 'business', 'cost': 1}],
+            'total_cost': 1,
+            'requires_approval': False,
+        }
+        run = repo.create_run(
+            workspace_id=actor.workspace_id,
+            actor_id=actor.user_id,
+            intent=intent_payload,
+            plan=plan_payload,
+            plan_hash=compute_plan_hash(plan_payload),
+            status='completed',
+            expires_at=now_iso,
+        )
+        repo.finish_run(actor.workspace_id, run['id'], 'completed', {'target_id': target_id, **detail})
+        repo.add_run_event(run['id'], action, 'server_verified', {'layer': 'server_data', **detail})
+
     @app.post('/tickets', status_code=status.HTTP_201_CREATED)
     def create_ticket(body: CreateTicketRequest, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         require_write_role(actor)
@@ -237,6 +280,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
         verified = repo.get_ticket(actor.workspace_id, created['id'])
         if not verified:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail='Ticket verification read-back failed.')
+        _record_manual_audit(
+            actor,
+            'manual_create_ticket',
+            verified['id'],
+            f'Manual ticket created for {tx["reference"]}',
+            {'ticket_id': verified['id'], 'transaction_reference': tx['reference']},
+        )
         return {'ticket': verified, 'verified': True}
 
     @app.patch('/tickets/{ticket_id}')
@@ -249,6 +299,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
         updated = repo.update_ticket_status(actor.workspace_id, ticket_id, body.status)
         if not updated:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Ticket not found in workspace.')
+        _record_manual_audit(
+            actor,
+            'manual_update_ticket',
+            updated['id'],
+            f'Manual ticket status updated to {body.status}',
+            {'ticket_id': updated['id'], 'status': body.status},
+        )
         return {'ticket': updated, 'verified': True}
 
     # --- Products ---
@@ -306,20 +363,18 @@ def create_app(db_path: str | None = None) -> FastAPI:
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
         date_from, date_to, period_label = _resolve_report_bounds(from_iso, to_iso, days)
-        txs = repo.list_transactions(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200)
-        status_counts = Counter(tx['status'] for tx in txs)
-        failure_counts = Counter(tx['failure_code'] for tx in txs if tx['status'] == 'failed' and tx.get('failure_code'))
+        summary = repo.get_monthly_report_summary(actor.workspace_id, date_from, date_to)
         return {
             'date_from': date_from,
             'date_to': date_to,
             'period_label': period_label,
-            'total_transactions': len(txs),
-            'total_amount_minor': sum(tx['amount_minor'] for tx in txs),
-            'succeeded_amount_minor': sum(tx['amount_minor'] for tx in txs if tx['status'] == 'succeeded'),
-            'failed_amount_minor': sum(tx['amount_minor'] for tx in txs if tx['status'] == 'failed'),
+            'total_transactions': summary.get('total_transactions', 0),
+            'total_amount_minor': summary.get('total_amount_minor', 0),
+            'succeeded_amount_minor': summary.get('succeeded_amount_minor', 0),
+            'failed_amount_minor': summary.get('failed_amount_minor', 0),
             'currency': 'INR',
-            'status_breakdown': dict(status_counts),
-            'failure_codes': dict(failure_counts),
+            'status_breakdown': summary.get('status_breakdown', {}),
+            'failure_codes': summary.get('failure_codes', {}),
             'csv_path': f'/reports/monthly.csv?from={date_from}&to={date_to}',
         }
 
@@ -490,24 +545,38 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get('/runs')
     def list_runs(
+        status_filter: str | None = Query(default=None, alias='status'),
+        from_iso: str | None = Query(default=None, alias='from'),
+        to_iso: str | None = Query(default=None, alias='to'),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
-        return {'workspace_id': actor.workspace_id, 'items': repo.list_runs(actor.workspace_id, limit=limit, offset=offset)}
+        # Admins see workspace-wide audit history; operators and viewers see only their own runs.
+        actor_scope = None if actor.role == 'admin' else actor.user_id
+        items = repo.list_runs(
+            actor.workspace_id,
+            actor_id=actor_scope,
+            status=status_filter,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            limit=limit,
+            offset=offset,
+        )
+        return {'workspace_id': actor.workspace_id, 'scope': 'workspace' if actor_scope is None else 'self', 'items': items}
 
     @app.get('/runs/{run_id}')
     def get_run(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         run = repo.get_run(actor.workspace_id, run_id)
-        if not run:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+        if not run or (actor.role != 'admin' and run['actor_id'] != actor.user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
         return {'run': run, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
     @app.get('/runs/{run_id}/events')
     def get_run_events(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         run = repo.get_run(actor.workspace_id, run_id)
-        if not run:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+        if not run or (actor.role != 'admin' and run['actor_id'] != actor.user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
         return {'run_id': run_id, 'items': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
     return app

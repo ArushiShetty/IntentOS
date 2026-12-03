@@ -26,11 +26,42 @@ def previous_calendar_month_bounds(now: datetime | None = None) -> tuple[str, st
     return first_prev_month.isoformat(), first_this_month.isoformat(), label
 
 
+def current_calendar_month_bounds(now: datetime | None = None) -> tuple[str, str, str]:
+    """Return (inclusive_start_iso, exclusive_end_iso, human_label) for current calendar month in UTC."""
+    ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    first_this_month = ref.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if first_this_month.month == 12:
+        first_next_month = first_this_month.replace(year=first_this_month.year + 1, month=1)
+    else:
+        first_next_month = first_this_month.replace(month=first_this_month.month + 1)
+    label = f'{first_this_month.strftime("%Y-%m-%d")} to {ref.strftime("%Y-%m-%d")} (MTD)'
+    return first_this_month.isoformat(), first_next_month.isoformat(), label
+
+
+_MONTH_NAMES = {
+    'january': 1, 'february': 2, 'march': 3, 'april': 4, 'may': 5, 'june': 6,
+    'july': 7, 'august': 8, 'september': 9, 'october': 10, 'november': 11, 'december': 12,
+}
+
+
+def specific_calendar_month_bounds(year: int, month: int) -> tuple[str, str, str]:
+    """Return (inclusive_start_iso, exclusive_end_iso, human_label) for a specific calendar month in UTC."""
+    first_month = datetime(year, month, 1, tzinfo=timezone.utc)
+    if month == 12:
+        first_next = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        first_next = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+    last_day = first_next.fromordinal(first_next.toordinal() - 1)
+    label = f'{first_month.strftime("%Y-%m-%d")} to {last_day.strftime("%Y-%m-%d")}'
+    return first_month.isoformat(), first_next.isoformat(), label
+
+
 class IntentContextInput(BaseModel):
     current_view: str = 'overview'
     transaction_id: str | None = None
     transaction_reference: str | None = None
     loaded_transactions: bool = False
+    context_loaded_at: str | None = None
     product_ids: list[str] = Field(default_factory=list)
     report_date_from: str | None = None
     report_date_to: str | None = None
@@ -53,11 +84,15 @@ class GeminiIntentExtraction(BaseModel):
     transaction_reference: str | None = None
     status_filter: Literal['all', 'failed', 'succeeded', 'pending', 'open', 'resolved'] | None = None
     category: str | None = None
+    availability: Literal['in_stock', 'limited', 'preorder'] | None = None
     max_price_inr: int | None = None
+    min_amount_inr: int | None = None
+    search_query: str | None = None
     sort_by: Literal['price_asc', 'price_desc', 'name'] | None = None
     product_names: list[str] = Field(default_factory=list)
     time_range_days: int | None = None
     use_previous_calendar_month: bool = False
+    use_current_calendar_month: bool = False
     export_csv: bool = False
     write_intent: bool = False
     required_outputs: list[str] = Field(default_factory=list)
@@ -97,6 +132,12 @@ class StructuredIntent(BaseModel):
 _REF_PATTERN = re.compile(r'\b([A-Z]{2,8}-[A-Z0-9]{2,12}-\d+)\b', re.IGNORECASE)
 _DAYS_PATTERN = re.compile(r'\b(\d{1,3}|seven)\s*days?\b', re.IGNORECASE)
 _PRICE_PATTERN = re.compile(r'(?:under|below|less than|<=?)\s*[₹rs.\s]*(\d[\d,]*)', re.IGNORECASE)
+_MIN_AMOUNT_PATTERN = re.compile(r'(?:above|over|greater than|more than|>=?)\s*[₹rs.\s]*(\d[\d,]*)', re.IGNORECASE)
+_MONTH_YEAR_PATTERN = re.compile(
+    r'\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(20\d{2})\b',
+    re.IGNORECASE,
+)
+_MERCHANT_PATTERN = re.compile(r'\b(?:from|merchant)\s+([a-z0-9][a-z0-9\s&\.\-]{1,40})$', re.IGNORECASE)
 _GENAI_CLIENTS: dict[str, genai.Client] = {}
 
 
@@ -179,15 +220,18 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
     ref_match = _REF_PATTERN.search(text)
     days_match = _DAYS_PATTERN.search(text)
     price_match = _PRICE_PATTERN.search(text)
+    min_amt_match = _MIN_AMOUNT_PATTERN.search(text)
 
     if 'laptop' in lower and 'compare' in lower:
         max_price_minor = int(price_match.group(1).replace(',', '')) * 100 if price_match else None
+        avail = 'in_stock' if ('available' in lower or 'in stock' in lower) else None
         return {
             'objective': 'compare_products',
             'target_service': 'products',
             'target_entities': ['products'],
             'filters': {
                 'category': 'Laptop',
+                **({'availability': avail} if avail else {}),
                 **({'max_price_minor': max_price_minor} if max_price_minor else {}),
                 'sort_by': 'price_asc',
             },
@@ -211,52 +255,159 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['product_comparison'],
         }
 
+    month_year_match = _MONTH_YEAR_PATTERN.search(text)
+    if month_year_match and 'report' in lower:
+        month_num = _MONTH_NAMES[month_year_match.group(1).lower()]
+        year_num = int(month_year_match.group(2))
+        return {
+            'objective': 'monthly_report',
+            'target_service': 'reports',
+            'target_entities': ['transactions', 'reports'],
+            'filters': {
+                'period': 'custom_month',
+                'month': month_num,
+                'year': year_num,
+                'export_csv': 'export' in lower,
+            },
+            'write_intent': False,
+            'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
+        }
+
     if lower in (
         "prepare a report using last month's data",
         'prepare a report using last month data',
         'prepare monthly report',
         'generate monthly report',
+        'prepare a report for this month',
+        'prepare a report for current month',
         'export this report',
     ):
+        period = 'current_calendar_month' if ('this month' in lower or 'current month' in lower) else 'previous_calendar_month'
         return {
             'objective': 'monthly_report',
             'target_service': 'reports',
             'target_entities': ['transactions', 'reports'],
-            'filters': {'period': 'previous_calendar_month', 'export_csv': 'export' in lower},
+            'filters': {'period': period, 'export_csv': 'export' in lower},
             'write_intent': False,
             'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
         }
 
-    if lower in ('show unresolved support tickets', 'show open support tickets', 'show support tickets'):
+    if lower in ('show unresolved support tickets', 'show open support tickets', 'show support tickets') or (
+        'ticket' in lower and ('gateway timeout' in lower or 'insufficient funds' in lower or 'expired card' in lower)
+    ):
+        search_term = (
+            'gateway_timeout'
+            if 'gateway timeout' in lower
+            else ('insufficient_funds' if 'insufficient funds' in lower else ('expired_card' if 'expired card' in lower else None))
+        )
         return {
             'objective': 'list_tickets',
             'target_service': 'tickets',
             'target_entities': ['tickets'],
-            'filters': {'status': 'open' if ('unresolved' in lower or 'open' in lower) else 'all'},
+            'filters': {
+                'status': 'open' if ('unresolved' in lower or 'open' in lower) else 'all',
+                **({'search': search_term} if search_term else {}),
+            },
             'write_intent': False,
             'required_outputs': ['tickets_list'],
         }
 
-    if ('create' in lower or 'open' in lower) and 'ticket' in lower and ('failed' in lower or 'without ticket' in lower):
-        days = _parse_days_match(days_match.group(1)) if days_match else 7
+    if ref_match and ('create' in lower or 'open' in lower) and 'ticket' in lower:
+        ref_code = ref_match.group(1).upper()
         return {
             'objective': 'triage_failed_payments',
             'target_service': 'tickets',
             'target_entities': ['transactions', 'tickets'],
-            'filters': {'status': 'failed', 'unresolved_only': True},
+            'transaction_reference': ref_code,
+            'filters': {
+                'status': 'failed',
+                'unresolved_only': True,
+                'transaction_reference': ref_code,
+            },
+            'time_range_days': 365,
+            'write_intent': True,
+            'required_outputs': ['failed_payments', 'created_tickets'],
+        }
+
+    if ('create' in lower or 'open' in lower) and 'ticket' in lower and ('failed' in lower or 'without' in lower):
+        days = _parse_days_match(days_match.group(1)) if days_match else 7
+        min_minor = int(min_amt_match.group(1).replace(',', '')) * 100 if min_amt_match else None
+        return {
+            'objective': 'triage_failed_payments',
+            'target_service': 'tickets',
+            'target_entities': ['transactions', 'tickets'],
+            'filters': {
+                'status': 'failed',
+                'unresolved_only': True,
+                **({'min_amount_minor': min_minor} if min_minor is not None else {}),
+            },
             'time_range_days': days,
             'write_intent': True,
             'required_outputs': ['failed_payments', 'created_tickets'],
         }
 
-    if lower in ('show failed payments', 'show failed payments from last week', 'show succeeded payments'):
-        status = 'succeeded' if 'succeeded' in lower else 'failed'
-        days = 7 if 'last week' in lower else None
+    if min_amt_match and ('payment' in lower or 'transaction' in lower) and 'ticket' not in lower:
+        status = 'failed' if 'failed' in lower else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else 'all')
+        min_minor = int(min_amt_match.group(1).replace(',', '')) * 100
+        days = _parse_days_match(days_match.group(1)) if days_match else None
         return {
             'objective': 'filter_payments',
             'target_service': 'transactions',
             'target_entities': ['transactions'],
-            'filters': {'status': status},
+            'filters': {'status': status, 'min_amount_minor': min_minor},
+            'time_range_days': days,
+            'write_intent': False,
+            'required_outputs': ['filtered_transactions'],
+        }
+
+    merchant_match = _MERCHANT_PATTERN.search(lower)
+    if (
+        merchant_match
+        and ('payment' in lower or 'transaction' in lower)
+        and 'ticket' not in lower
+        and not merchant_match.group(1).strip().startswith(('last ', 'this ', 'past ', 'yesterday', 'today', '20'))
+    ):
+        merchant_q = merchant_match.group(1).strip()
+        status = 'failed' if 'failed' in lower else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else 'all')
+        return {
+            'objective': 'filter_payments',
+            'target_service': 'transactions',
+            'target_entities': ['transactions'],
+            'filters': {'status': status, 'search': merchant_q},
+            'write_intent': False,
+            'required_outputs': ['filtered_transactions'],
+        }
+
+    if ('ticket' in lower and ('this payment' in lower or ref_match)) and 'create' not in lower:
+        return {
+            'objective': 'investigate_payment',
+            'target_service': 'transactions',
+            'target_entities': ['transaction', 'ticket'],
+            'transaction_id': None if ref_match else context.transaction_id,
+            'transaction_reference': ref_match.group(1).upper() if ref_match else context.transaction_reference,
+            'filters': {},
+            'write_intent': False,
+            'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
+        }
+
+    if lower in (
+        'show failed payments',
+        'show failed payments from last week',
+        'show succeeded payments',
+        'show successful payments',
+        'show successful payments from last month',
+    ):
+        status = 'succeeded' if ('succeeded' in lower or 'successful' in lower) else 'failed'
+        days = 7 if 'last week' in lower else None
+        extra_filters: dict[str, Any] = {'status': status}
+        if 'last month' in lower:
+            s_iso, e_iso, label = previous_calendar_month_bounds()
+            extra_filters.update({'date_from': s_iso, 'date_to': e_iso, 'period_label': label})
+        return {
+            'objective': 'filter_payments',
+            'target_service': 'transactions',
+            'target_entities': ['transactions'],
+            'filters': extra_filters,
             'time_range_days': days,
             'write_intent': False,
             'required_outputs': ['filtered_transactions'],
@@ -403,6 +554,14 @@ def interpret_intent(
             clarification_type='general',
             clarification_question='Please enter a goal across Payments, Products, Support, or Reports.',
         )
+    if len(cleaned) > 1000:
+        return StructuredIntent(
+            raw_text=cleaned[:1000],
+            objective='unsupported',
+            clarification_needed=True,
+            clarification_type='general',
+            clarification_question='Intent text is too long (maximum 1000 characters). Please shorten your request.',
+        )
 
     fast = _fast_path_parse(cleaned, context)
     model_id: str | None = None
@@ -420,11 +579,19 @@ def interpret_intent(
                 filters['status'] = gemini_parsed.status_filter
             if gemini_parsed.category:
                 filters['category'] = gemini_parsed.category
+            if gemini_parsed.availability:
+                filters['availability'] = gemini_parsed.availability
             if gemini_parsed.max_price_inr:
                 filters['max_price_minor'] = gemini_parsed.max_price_inr * 100
+            if gemini_parsed.min_amount_inr:
+                filters['min_amount_minor'] = gemini_parsed.min_amount_inr * 100
+            if gemini_parsed.search_query:
+                filters['search'] = gemini_parsed.search_query
             if gemini_parsed.sort_by:
                 filters['sort_by'] = gemini_parsed.sort_by
-            if gemini_parsed.use_previous_calendar_month:
+            if gemini_parsed.use_current_calendar_month:
+                filters['period'] = 'current_calendar_month'
+            elif gemini_parsed.use_previous_calendar_month:
                 filters['period'] = 'previous_calendar_month'
             if gemini_parsed.export_csv:
                 filters['export_csv'] = True
@@ -486,6 +653,15 @@ def interpret_intent(
             candidate['clarification_needed'] = False
             candidate['clarification_type'] = None
             candidate['clarification_question'] = None
+    elif obj == 'triage_failed_payments':
+        explicit_ref_match = _REF_PATTERN.search(cleaned)
+        ref_code = (
+            explicit_ref_match.group(1).upper()
+            if explicit_ref_match
+            else candidate.get('transaction_reference')
+        )
+        candidate['transaction_id'] = None
+        candidate['transaction_reference'] = ref_code
     else:
         # Never leak selected payment context into non-payment objectives
         candidate['transaction_id'] = None
@@ -500,6 +676,16 @@ def interpret_intent(
             filters['date_from'] = context.report_date_from
             filters['date_to'] = context.report_date_to
             filters['period_label'] = f'{context.report_date_from[:10]} to {context.report_date_to[:10]}'
+        elif filters.get('period') == 'custom_month' and filters.get('year') and filters.get('month'):
+            start_iso, end_iso, label = specific_calendar_month_bounds(int(filters['year']), int(filters['month']))
+            filters['date_from'] = start_iso
+            filters['date_to'] = end_iso
+            filters['period_label'] = label
+        elif filters.get('period') == 'current_calendar_month':
+            start_iso, end_iso, label = current_calendar_month_bounds()
+            filters['date_from'] = start_iso
+            filters['date_to'] = end_iso
+            filters['period_label'] = label
         else:
             start_iso, end_iso, label = previous_calendar_month_bounds()
             filters['date_from'] = start_iso
@@ -512,11 +698,12 @@ def interpret_intent(
         filters = dict(candidate.get('filters') or {})
         selected_ids = list(dict.fromkeys(context.product_ids))
 
-        if filters.get('category') or filters.get('max_price_minor'):
+        if filters.get('category') or filters.get('max_price_minor') or filters.get('availability'):
             matched = repo.list_products(
                 workspace_id,
                 category=filters.get('category'),
                 max_price_minor=filters.get('max_price_minor'),
+                availability=filters.get('availability'),
                 sort_by=filters.get('sort_by') or 'price_asc',
                 limit=10,
             )

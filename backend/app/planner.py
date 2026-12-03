@@ -14,14 +14,14 @@ class Action:
     cost: int = 1
 
 
-def plan(
+def plan_with_diagnostics(
     initial: frozenset[str],
     goal: frozenset[str],
     actions: list[Action],
     role: str,
     max_expansions: int = 2000,
-):
-    """Return minimum-cost action list or None. Empty list means goal satisfied."""
+) -> tuple[list[str] | None, int, int]:
+    """Return (minimum-cost action list or None, total_cost, explored_states_count)."""
     if any(a.cost < 0 for a in actions):
         raise ValueError('Costs must be nonnegative')
     serial = count()
@@ -33,10 +33,10 @@ def plan(
         if cost != best[state]:
             continue
         if goal <= state:
-            return path
+            return path, cost, expansions
         expansions += 1
         if expansions > max_expansions:
-            return None
+            return None, 0, expansions
         for a in actions:
             if role not in a.roles or not a.requires <= state:
                 continue
@@ -45,4 +45,16 @@ def plan(
             if nc < best.get(nxt, float('inf')):
                 best[nxt] = nc
                 heappush(heap, (nc, next(serial), nxt, path + [a.name]))
-    return None
+    return None, 0, expansions
+
+
+def plan(
+    initial: frozenset[str],
+    goal: frozenset[str],
+    actions: list[Action],
+    role: str,
+    max_expansions: int = 2000,
+):
+    """Return minimum-cost action list or None. Empty list means goal satisfied."""
+    path, _, _ = plan_with_diagnostics(initial, goal, actions, role, max_expansions=max_expansions)
+    return path

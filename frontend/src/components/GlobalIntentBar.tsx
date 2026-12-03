@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { api } from '../api';
 import { dispatchUiActions, type UiDispatchHandlers } from '../uiDispatcher';
@@ -44,6 +44,12 @@ export function GlobalIntentBar({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'info' | 'gate' | 'danger'; message: string } | null>(null);
 
+  useEffect(() => {
+    if (!busy) {
+      setNotice(null);
+    }
+  }, [currentRoute]);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = text.trim();
@@ -58,6 +64,7 @@ export function GlobalIntentBar({
       transaction_id: selectedTransaction?.id ?? null,
       transaction_reference: selectedTransaction?.reference ?? null,
       loaded_transactions: transactionsLoaded,
+      context_loaded_at: new Date().toISOString(),
       product_ids: selectedProductIds,
       report_date_from: reportDateFrom || undefined,
       report_date_to: reportDateTo || undefined,
@@ -139,6 +146,10 @@ export function GlobalIntentBar({
           detailOpen,
           dispatchHandlers,
         );
+        const exportAction = uiActions.find((a) => a.type === 'OPEN_REPORT' && Boolean(a.params?.export_csv));
+        if (exportAction && report) {
+          void api.downloadMonthlyCsv({ from: report.date_from, to: report.date_to });
+        }
         if (outcome.confirmedActions.length > 0) {
           await api.acknowledgeUiActions(run.id, {
             confirmed_actions: outcome.confirmedActions,

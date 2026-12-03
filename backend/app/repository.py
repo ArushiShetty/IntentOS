@@ -72,6 +72,7 @@ class Repository:
 
     def _connect(self) -> sqlite3.Connection:
         if self._memory_conn is not None:
+            self._lock.acquire()
             conn = self._memory_conn
         else:
             conn = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -80,7 +81,9 @@ class Repository:
         return conn
 
     def _close(self, conn: sqlite3.Connection) -> None:
-        if self._memory_conn is None:
+        if self._memory_conn is not None:
+            self._lock.release()
+        else:
             conn.close()
 
     def _init_schema(self) -> None:
@@ -417,6 +420,8 @@ class Repository:
         to_iso: str | None = None,
         search: str | None = None,
         unresolved_only: bool = False,
+        min_amount_minor: int | None = None,
+        max_amount_minor: int | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -436,6 +441,12 @@ class Repository:
             if to_iso:
                 clauses.append('t.created_at < ?')
                 params.append(to_iso)
+            if min_amount_minor is not None:
+                clauses.append('t.amount_minor >= ?')
+                params.append(min_amount_minor)
+            if max_amount_minor is not None:
+                clauses.append('t.amount_minor <= ?')
+                params.append(max_amount_minor)
             if search:
                 clauses.append('(LOWER(t.reference) LIKE ? OR LOWER(t.customer_label) LIKE ? OR LOWER(COALESCE(t.failure_code, \'\')) LIKE ?)')
                 term = f'%{search.strip().lower()}%'
@@ -764,19 +775,44 @@ class Repository:
         finally:
             self._close(conn)
 
-    def list_runs(self, workspace_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+    def list_runs(
+        self,
+        workspace_id: str,
+        actor_id: str | None = None,
+        status: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
+            clauses = ['r.workspace_id = ?']
+            params: list[Any] = [workspace_id]
+            if actor_id:
+                clauses.append('r.actor_id = ?')
+                params.append(actor_id)
+            if status and status != 'all':
+                clauses.append('r.status = ?')
+                params.append(status)
+            if from_iso:
+                clauses.append('r.created_at >= ?')
+                params.append(from_iso)
+            if to_iso:
+                clauses.append('r.created_at < ?')
+                params.append(to_iso)
+            where_sql = ' AND '.join(clauses)
+            params.extend([max(1, min(limit, 100)), max(0, offset)])
             rows = conn.execute(
-                """
+                f"""
                 SELECT r.*, u.name AS actor_name, u.email AS actor_email
                 FROM runs r
                 JOIN users u ON u.id = r.actor_id
-                WHERE r.workspace_id = ?
+                WHERE {where_sql}
                 ORDER BY r.created_at DESC
                 LIMIT ? OFFSET ?
                 """,
-                (workspace_id, max(1, min(limit, 100)), max(0, offset)),
+                params,
             ).fetchall()
             return [self._decode_run(dict(r)) for r in rows]
         finally:
@@ -875,6 +911,51 @@ class Repository:
                 (workspace_id, run_id),
             ).fetchall()
             return [self._decode_event(dict(r)) for r in rows]
+        finally:
+            self._close(conn)
+
+    def get_monthly_report_summary(self, workspace_id: str, from_iso: str, to_iso: str) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            agg = conn.execute(
+                """
+                SELECT
+                  COUNT(*) AS total_transactions,
+                  COALESCE(SUM(amount_minor), 0) AS total_amount_minor,
+                  COALESCE(SUM(CASE WHEN status = 'succeeded' THEN amount_minor ELSE 0 END), 0) AS succeeded_amount_minor,
+                  COALESCE(SUM(CASE WHEN status = 'failed' THEN amount_minor ELSE 0 END), 0) AS failed_amount_minor
+                FROM transactions
+                WHERE workspace_id = ? AND created_at >= ? AND created_at < ?
+                """,
+                (workspace_id, from_iso, to_iso),
+            ).fetchone()
+            status_rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS cnt
+                FROM transactions
+                WHERE workspace_id = ? AND created_at >= ? AND created_at < ?
+                GROUP BY status
+                """,
+                (workspace_id, from_iso, to_iso),
+            ).fetchall()
+            failure_rows = conn.execute(
+                """
+                SELECT failure_code, COUNT(*) AS cnt
+                FROM transactions
+                WHERE workspace_id = ? AND created_at >= ? AND created_at < ?
+                  AND status = 'failed' AND failure_code IS NOT NULL
+                GROUP BY failure_code
+                """,
+                (workspace_id, from_iso, to_iso),
+            ).fetchall()
+            return {
+                'total_transactions': int(agg['total_transactions']),
+                'total_amount_minor': int(agg['total_amount_minor']),
+                'succeeded_amount_minor': int(agg['succeeded_amount_minor']),
+                'failed_amount_minor': int(agg['failed_amount_minor']),
+                'status_breakdown': {r['status']: int(r['cnt']) for r in status_rows},
+                'failure_codes': {r['failure_code']: int(r['cnt']) for r in failure_rows},
+            }
         finally:
             self._close(conn)
 

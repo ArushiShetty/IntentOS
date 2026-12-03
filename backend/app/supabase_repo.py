@@ -100,6 +100,8 @@ class SupabaseRepository:
         to_iso: str | None = None,
         search: str | None = None,
         unresolved_only: bool = False,
+        min_amount_minor: int | None = None,
+        max_amount_minor: int | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -119,6 +121,10 @@ class SupabaseRepository:
             params.append(('created_at', f'gte.{from_iso}'))
         if to_iso:
             params.append(('created_at', f'lt.{to_iso}'))
+        if min_amount_minor is not None:
+            params.append(('amount_minor', f'gte.{min_amount_minor}'))
+        if max_amount_minor is not None:
+            params.append(('amount_minor', f'lte.{max_amount_minor}'))
         if search and search.strip():
             term = search.strip()
             params.append(('or', f'(reference.ilike.*{term}*,customer_label.ilike.*{term}*,failure_code.ilike.*{term}*)'))
@@ -386,18 +392,32 @@ class SupabaseRepository:
         rows = resp.json()
         return rows[0] if rows else None
 
-    def list_runs(self, workspace_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
-        resp = self._request(
-            'GET',
-            '/runs',
-            params=[
-                ('workspace_id', f'eq.{workspace_id}'),
-                ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
-                ('order', 'created_at.desc'),
-                ('limit', str(max(1, min(limit, 100)))),
-                ('offset', str(max(0, offset))),
-            ],
-        )
+    def list_runs(
+        self,
+        workspace_id: str,
+        actor_id: str | None = None,
+        status: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
+            ('order', 'created_at.desc'),
+            ('limit', str(max(1, min(limit, 100)))),
+            ('offset', str(max(0, offset))),
+        ]
+        if actor_id:
+            params.append(('actor_id', f'eq.{actor_id}'))
+        if status and status != 'all':
+            params.append(('status', f'eq.{status}'))
+        if from_iso:
+            params.append(('created_at', f'gte.{from_iso}'))
+        if to_iso:
+            params.append(('created_at', f'lt.{to_iso}'))
+        resp = self._request('GET', '/runs', params=params)
         resp.raise_for_status()
         return resp.json()
 
@@ -451,6 +471,16 @@ class SupabaseRepository:
         )
         resp.raise_for_status()
         return resp.json()[0]
+
+    def get_monthly_report_summary(self, workspace_id: str, from_iso: str, to_iso: str) -> dict[str, Any]:
+        resp = self._request(
+            'POST',
+            '/rpc/get_monthly_report_summary',
+            json_body={'p_workspace_id': workspace_id, 'p_from': from_iso, 'p_to': to_iso},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
 
     def add_run_event(self, run_id: str, action: str, status: str, detail: dict[str, Any]) -> dict[str, Any]:
         resp = self._request(

@@ -110,6 +110,10 @@ def main() -> int:
             page.wait_for_function("() => document.querySelector('[data-testid=\"transaction-detail-panel\"]')?.textContent?.includes('PAY-SYN-1001')", timeout=10000)
             t_a = round((time.perf_counter() - t0) * 1000, 1)
             assert 'gateway_timeout' in detail.inner_text()
+            # Verify selected row is visible and highlighted in the table even across 2,000-row pagination
+            row_1001 = page.locator('[data-testid="tx-row-PAY-SYN-1001"]')
+            row_1001.wait_for(state='visible', timeout=10000)
+            assert 'selected-row' in (row_1001.get_attribute('class') or '')
             # Test O: verify no /auth/me or /tickets reload triggered by intent
             assert not any('/auth/me' in r or '/tickets' in r for r in api_requests), f'Unexpected requests in Test A: {api_requests}'
             print(f'TEST_A_AND_O: PASS ({t_a}ms, requests={api_requests})')

@@ -22,6 +22,8 @@ interface GlobalIntentBarProps {
   selectedProductIds: string[];
   reportDateFrom: string;
   reportDateTo: string;
+  activeFilters?: Record<string, unknown>;
+  lastCreatedTicketIds?: string[];
   dispatchHandlers: UiDispatchHandlers;
   onWorkflowStarted: (runId: string | null, status: string, error?: string | null) => void;
   onHandoffToStudio: (run: RunRecord, events: RunEvent[]) => void;
@@ -36,6 +38,8 @@ export function GlobalIntentBar({
   selectedProductIds,
   reportDateFrom,
   reportDateTo,
+  activeFilters,
+  lastCreatedTicketIds,
   dispatchHandlers,
   onWorkflowStarted,
   onHandoffToStudio,
@@ -68,6 +72,8 @@ export function GlobalIntentBar({
       product_ids: selectedProductIds,
       report_date_from: reportDateFrom || undefined,
       report_date_to: reportDateTo || undefined,
+      active_filters: activeFilters,
+      last_created_ticket_ids: lastCreatedTicketIds,
     };
 
     try {

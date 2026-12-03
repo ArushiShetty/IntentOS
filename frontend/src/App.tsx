@@ -62,6 +62,7 @@ export function App() {
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({ status: 'all', search: '' });
+  const [txPage, setTxPage] = useState(0);
 
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [comparisonOpen, setComparisonOpen] = useState(false);
@@ -179,9 +180,53 @@ export function App() {
   }, [transactions, tickets, runs]);
 
   const handleSelectTransaction = useCallback((tx: Transaction | null, openDetail: boolean) => {
+    if (tx) {
+      setTransactions((prev) => {
+        if (!prev) return [tx];
+        const idx = prev.findIndex((item) => item.id === tx.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = tx;
+          return copy;
+        }
+        return [tx, ...prev];
+      });
+    }
     setSelectedTransaction(tx);
     setDetailOpen(openDetail);
   }, []);
+
+  const fetchTransactionsPage = useCallback(
+    async (page: number, nextFilters: TransactionFilters) => {
+      if (!session) return;
+      const res = await api.listTransactions(undefined, {
+        limit: 50,
+        offset: page * 50,
+        status: nextFilters.status !== 'all' ? nextFilters.status : undefined,
+        search: nextFilters.search.trim() || undefined,
+      });
+      setTransactions(res.items);
+    },
+    [session],
+  );
+
+  const handleTransactionFiltersChange = useCallback(
+    (next: TransactionFilters) => {
+      setTransactionFilters(next);
+      setTxPage(0);
+      void fetchTransactionsPage(0, next);
+    },
+    [fetchTransactionsPage],
+  );
+
+  const handleTxPageChange = useCallback(
+    (nextPage: number) => {
+      const clamped = Math.max(0, nextPage);
+      setTxPage(clamped);
+      void fetchTransactionsPage(clamped, transactionFilters);
+    },
+    [fetchTransactionsPage, transactionFilters],
+  );
 
   const dispatchHandlers: UiDispatchHandlers = useMemo(
     () => ({
@@ -420,7 +465,9 @@ export function App() {
             selectedTransaction={selectedTransaction}
             detailOpen={detailOpen}
             filters={transactionFilters}
-            onFiltersChange={setTransactionFilters}
+            page={txPage}
+            onPageChange={handleTxPageChange}
+            onFiltersChange={handleTransactionFiltersChange}
             onSelectTransaction={handleSelectTransaction}
             onTicketCreated={refreshAfterWrite}
             onInvestigateWithIntent={handleInvestigateWithIntent}

@@ -98,6 +98,9 @@ export function dispatchUiActions(
       case 'SELECT_TRANSACTION': {
         const txId = (typeof p.transaction_id === 'string' ? p.transaction_id : null) || data.fetchedTx?.id || null;
         if (txId && data.fetchedTx && data.fetchedTx.id === txId) {
+          if (!confirmedActions.includes('SET_TRANSACTION_FILTERS')) {
+            handlers.setTransactionFilters({ status: 'all', search: data.fetchedTx.reference });
+          }
           handlers.setSelectedTransaction(data.fetchedTx, detailOpen);
           selectedId = txId;
           confirmedActions.push('SELECT_TRANSACTION');
@@ -107,6 +110,9 @@ export function dispatchUiActions(
       case 'OPEN_TRANSACTION_DETAIL': {
         const txId = (typeof p.transaction_id === 'string' ? p.transaction_id : null) || data.fetchedTx?.id || selectedId;
         if (txId && data.fetchedTx && data.fetchedTx.id === txId) {
+          if (!confirmedActions.includes('SET_TRANSACTION_FILTERS')) {
+            handlers.setTransactionFilters({ status: 'all', search: data.fetchedTx.reference });
+          }
           detailOpen = true;
           selectedId = txId;
           handlers.setSelectedTransaction(data.fetchedTx, true);

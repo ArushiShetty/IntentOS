@@ -65,6 +65,9 @@ class IntentContextInput(BaseModel):
     product_ids: list[str] = Field(default_factory=list)
     report_date_from: str | None = None
     report_date_to: str | None = None
+    active_filters: dict[str, Any] = Field(default_factory=dict)
+    last_created_ticket_ids: list[str] = Field(default_factory=list)
+    selected_ticket_id: str | None = None
 
 
 class GeminiIntentExtraction(BaseModel):
@@ -75,6 +78,7 @@ class GeminiIntentExtraction(BaseModel):
         'filter_payments',
         'triage_failed_payments',
         'list_tickets',
+        'resolve_ticket',
         'monthly_report',
         'compare_products',
         'unsupported',
@@ -107,6 +111,7 @@ class StructuredIntent(BaseModel):
         'filter_payments',
         'triage_failed_payments',
         'list_tickets',
+        'resolve_ticket',
         'monthly_report',
         'compare_products',
         'unsupported',
@@ -292,6 +297,30 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
         }
 
+    if 'just created' in lower and 'ticket' in lower:
+        return {
+            'objective': 'list_tickets',
+            'target_service': 'tickets',
+            'target_entities': ['tickets'],
+            'filters': {
+                'status': 'all',
+                'ticket_ids': list(context.last_created_ticket_ids),
+                'just_created': True,
+            },
+            'write_intent': False,
+            'required_outputs': ['tickets_list'],
+        }
+
+    if re.search(r'\bresolve\b', lower) and 'ticket' in lower:
+        return {
+            'objective': 'resolve_ticket',
+            'target_service': 'tickets',
+            'target_entities': ['tickets'],
+            'filters': {'ticket_id': context.selected_ticket_id},
+            'write_intent': True,
+            'required_outputs': ['resolved_ticket'],
+        }
+
     if lower in ('show unresolved support tickets', 'show open support tickets', 'show support tickets') or (
         'ticket' in lower and ('gateway timeout' in lower or 'insufficient funds' in lower or 'expired card' in lower)
     ):
@@ -329,6 +358,41 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['failed_payments', 'created_tickets'],
         }
 
+    if ('create' in lower or 'open' in lower) and 'ticket' in lower and ('this payment' in lower or 'this transaction' in lower):
+        return {
+            'objective': 'triage_failed_payments',
+            'target_service': 'tickets',
+            'target_entities': ['transactions', 'tickets'],
+            'transaction_id': context.transaction_id,
+            'transaction_reference': context.transaction_reference,
+            'filters': {'status': 'failed', 'unresolved_only': True, 'single_target': True},
+            'time_range_days': 365,
+            'write_intent': True,
+            'required_outputs': ['failed_payments', 'created_tickets'],
+        }
+
+    if ('create' in lower or 'open' in lower) and 'ticket' in lower and ('these payment' in lower or 'those transaction' in lower or 'those payment' in lower):
+        inherited = dict(context.active_filters or {})
+        days = _parse_days_match(days_match.group(1)) if days_match else (inherited.get('time_range_days') or 7)
+        min_minor = (
+            int(min_amt_match.group(1).replace(',', '')) * 100
+            if min_amt_match
+            else inherited.get('min_amount_minor')
+        )
+        return {
+            'objective': 'triage_failed_payments',
+            'target_service': 'tickets',
+            'target_entities': ['transactions', 'tickets'],
+            'filters': {
+                'status': 'failed',
+                'unresolved_only': True,
+                **({'min_amount_minor': min_minor} if min_minor is not None else {}),
+            },
+            'time_range_days': days,
+            'write_intent': True,
+            'required_outputs': ['failed_payments', 'created_tickets'],
+        }
+
     if ('create' in lower or 'open' in lower) and 'ticket' in lower and ('failed' in lower or 'without' in lower):
         days = _parse_days_match(days_match.group(1)) if days_match else 7
         min_minor = int(min_amt_match.group(1).replace(',', '')) * 100 if min_amt_match else None
@@ -344,6 +408,42 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'time_range_days': days,
             'write_intent': True,
             'required_outputs': ['failed_payments', 'created_tickets'],
+        }
+
+    if (
+        ('only ' in lower or 'those ' in lower or 'these ' in lower)
+        and 'ticket' not in lower
+        and 'product' not in lower
+        and (min_amt_match or 'failed' in lower or 'succeeded' in lower or 'successful' in lower)
+    ):
+        inherited = dict(context.active_filters or {})
+        status = (
+            'failed'
+            if 'failed' in lower
+            else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else inherited.get('status', 'all'))
+        )
+        min_minor = (
+            int(min_amt_match.group(1).replace(',', '')) * 100
+            if min_amt_match
+            else inherited.get('min_amount_minor')
+        )
+        days = (
+            _parse_days_match(days_match.group(1))
+            if days_match
+            else inherited.get('time_range_days')
+        )
+        return {
+            'objective': 'filter_payments',
+            'target_service': 'transactions',
+            'target_entities': ['transactions'],
+            'filters': {
+                'status': status,
+                **({'min_amount_minor': min_minor} if min_minor is not None else {}),
+                **({'search': inherited['search']} if inherited.get('search') else {}),
+            },
+            'time_range_days': days,
+            'write_intent': False,
+            'required_outputs': ['filtered_transactions'],
         }
 
     if min_amt_match and ('payment' in lower or 'transaction' in lower) and 'ticket' not in lower:
@@ -365,7 +465,8 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
         merchant_match
         and ('payment' in lower or 'transaction' in lower)
         and 'ticket' not in lower
-        and not merchant_match.group(1).strip().startswith(('last ', 'this ', 'past ', 'yesterday', 'today', '20'))
+        and not days_match
+        and not merchant_match.group(1).strip().startswith(('the last ', 'the past ', 'last ', 'this ', 'past ', 'yesterday', 'today', '20'))
     ):
         merchant_q = merchant_match.group(1).strip()
         status = 'failed' if 'failed' in lower else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else 'all')
@@ -390,15 +491,17 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
         }
 
-    if lower in (
-        'show failed payments',
-        'show failed payments from last week',
-        'show succeeded payments',
-        'show successful payments',
-        'show successful payments from last month',
+    if (
+        ('show' in lower or 'list' in lower or 'find' in lower)
+        and ('payment' in lower or 'transaction' in lower)
+        and 'ticket' not in lower
+        and 'why' not in lower
+        and 'this payment' not in lower
+        and 'this transaction' not in lower
+        and not ref_match
     ):
-        status = 'succeeded' if ('succeeded' in lower or 'successful' in lower) else 'failed'
-        days = 7 if 'last week' in lower else None
+        status = 'failed' if 'failed' in lower else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else 'all')
+        days = 7 if 'last week' in lower else (_parse_days_match(days_match.group(1)) if days_match else None)
         extra_filters: dict[str, Any] = {'status': status}
         if 'last month' in lower:
             s_iso, e_iso, label = previous_calendar_month_bounds()
@@ -427,6 +530,7 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
 
     if lower in (
         'find why this payment failed',
+        'find why this successful payment failed',
         'why did this payment fail',
         'why did this payment failed',
         'why did this fail',
@@ -660,8 +764,23 @@ def interpret_intent(
             if explicit_ref_match
             else candidate.get('transaction_reference')
         )
-        candidate['transaction_id'] = None
+        tx_id = candidate.get('transaction_id')
+        if (candidate.get('filters') or {}).get('single_target') and not tx_id and not ref_code:
+            candidate['clarification_needed'] = True
+            candidate['clarification_type'] = 'transaction'
+            candidate['clarification_question'] = 'Which payment should I create a ticket for? Select a payment or provide a reference.'
+        candidate['transaction_id'] = tx_id
         candidate['transaction_reference'] = ref_code
+    elif obj == 'resolve_ticket':
+        tk_id = (candidate.get('filters') or {}).get('ticket_id') or context.selected_ticket_id
+        if not tk_id:
+            candidate['clarification_needed'] = True
+            candidate['clarification_type'] = 'general'
+            candidate['clarification_question'] = 'Which support ticket should I resolve? Select a ticket in Support first.'
+        else:
+            candidate['filters'] = {'ticket_id': tk_id}
+        candidate['transaction_id'] = None
+        candidate['transaction_reference'] = None
     else:
         # Never leak selected payment context into non-payment objectives
         candidate['transaction_id'] = None

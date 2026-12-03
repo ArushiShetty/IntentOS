@@ -264,6 +264,27 @@ ACTION_SPECS: list[ActionSpec] = [
         cost=1,
         verification='Confirmed by Support view showing newly created tickets.',
     ),
+    ActionSpec(
+        name='resolve_support_ticket',
+        label='Resolve selected support ticket',
+        action_type='business',
+        requires=frozenset({'ticket_selected_for_resolution'}),
+        adds=frozenset({'ticket_resolved'}),
+        roles=frozenset({'admin', 'operator'}),
+        cost=1,
+        requires_approval=True,
+        verification='Support ticket status updated to resolved.',
+    ),
+    ActionSpec(
+        name='verify_ticket_resolved',
+        label='Verify ticket resolved in database',
+        action_type='data',
+        requires=frozenset({'ticket_resolved'}),
+        adds=frozenset({'ticket_resolution_verified'}),
+        roles=frozenset({'admin', 'operator'}),
+        cost=1,
+        verification='Independent DB read confirms ticket status is resolved.',
+    ),
 ]
 
 SPEC_BY_NAME: dict[str, ActionSpec] = {spec.name: spec for spec in ACTION_SPECS}
@@ -310,7 +331,7 @@ SERVICE_REGISTRY: dict[str, ServiceDefinition] = {
         service_id='tickets',
         display_name='Support',
         route_view='tickets',
-        supported_objectives=('list_tickets', 'triage_failed_payments'),
+        supported_objectives=('list_tickets', 'triage_failed_payments', 'resolve_ticket'),
         action_names=(
             'navigate_to_tickets',
             'fetch_tickets',
@@ -318,6 +339,8 @@ SERVICE_REGISTRY: dict[str, ServiceDefinition] = {
             'create_support_tickets_batch',
             'verify_batch_tickets',
             'finalize_support_handoff',
+            'resolve_support_ticket',
+            'verify_ticket_resolved',
         ),
         description='Support ticket queue and approval-gated failed-payment triage.',
     ),
@@ -391,6 +414,22 @@ def build_workflow_plan(
                 'target_transaction_ids': [],
                 'proposed_targets': [],
             }
+        if tx_row.get('status') != 'failed' and 'fail' in intent.raw_text.lower():
+            return {
+                'status': 'no_op_satisfied',
+                'reason': (
+                    f'Transaction {tx_row["reference"]} has status "{tx_row.get("status")}" — '
+                    'it did not fail, so no failure reason exists.'
+                ),
+                'initial_facts': ['tx_data_loaded'],
+                'goal_facts': ['tx_detail_open'],
+                'steps': [],
+                'total_cost': 0,
+                'explored_states': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [tx_row['id']],
+                'proposed_targets': [],
+            }
         target_tx_ids = [tx_row['id']]
         is_stale = False
         if context.context_loaded_at:
@@ -443,12 +482,16 @@ def build_workflow_plan(
                 'target_transaction_ids': [],
                 'proposed_targets': [],
             }
-        if intent.transaction_reference:
-            tx_row = repo.get_transaction_by_reference(workspace_id, intent.transaction_reference)
+        if intent.transaction_reference or intent.transaction_id:
+            tx_row = (
+                repo.get_transaction(workspace_id, intent.transaction_id)
+                if intent.transaction_id
+                else repo.get_transaction_by_reference(workspace_id, intent.transaction_reference)
+            )
             if tx_row is None:
                 return {
                     'status': 'no_path',
-                    'reason': f'Transaction "{intent.transaction_reference}" was not found in your authorized workspace.',
+                    'reason': f'Transaction "{intent.transaction_reference or intent.transaction_id}" was not found in your authorized workspace.',
                     'initial_facts': [],
                     'goal_facts': ['triage_complete'],
                     'steps': [],
@@ -457,6 +500,23 @@ def build_workflow_plan(
                     'requires_approval': False,
                     'target_transaction_ids': [],
                     'proposed_targets': [],
+                }
+            if tx_row.get('ticket_id'):
+                return {
+                    'status': 'no_op_satisfied',
+                    'reason': (
+                        f'Support ticket {tx_row["ticket_id"]} already exists for {tx_row["reference"]} '
+                        f'(status: {tx_row.get("ticket_status") or "open"}). No duplicate ticket created.'
+                    ),
+                    'initial_facts': ['unresolved_batch_ready'],
+                    'goal_facts': ['triage_complete'],
+                    'steps': [],
+                    'total_cost': 0,
+                    'requires_approval': False,
+                    'target_transaction_ids': [],
+                    'proposed_targets': [],
+                    'existing_ticket_id': tx_row['ticket_id'],
+                    'excluded_summary': {'total_failed_in_range': 1, 'already_have_ticket': 1, 'eligible_without_ticket': 0},
                 }
             if tx_row.get('status') != 'failed':
                 return {
@@ -524,9 +584,72 @@ def build_workflow_plan(
         goal_facts = frozenset({'triage_complete'})
 
     elif intent.objective == 'list_tickets':
+        if intent.filters.get('just_created') and not intent.filters.get('ticket_ids'):
+            return {
+                'status': 'clarification_required',
+                'reason': 'No newly created tickets were recorded in the current session yet.',
+                'initial_facts': [],
+                'goal_facts': ['tickets_loaded', 'support_open'],
+                'steps': [],
+                'total_cost': 0,
+                'explored_states': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+            }
         if context.current_view == 'tickets':
             initial_facts.update({'on_target_service', 'support_open'})
-        goal_facts = frozenset({'tickets_loaded', 'support_open'})
+        if intent.filters.get('ticket_ids'):
+            goal_facts = frozenset({'tickets_loaded', 'support_open', 'tickets_highlighted'})
+        else:
+            goal_facts = frozenset({'tickets_loaded', 'support_open'})
+
+    elif intent.objective == 'resolve_ticket':
+        if role == 'viewer':
+            return {
+                'status': 'blocked_permission',
+                'reason': f'Role "{role}" is read-only and cannot resolve support tickets.',
+                'initial_facts': [],
+                'goal_facts': ['ticket_resolution_verified', 'support_open'],
+                'steps': [],
+                'total_cost': 0,
+                'explored_states': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+            }
+        tk_id = intent.filters.get('ticket_id')
+        tk_row = repo.get_ticket(workspace_id, tk_id) if tk_id else None
+        if tk_row is None:
+            return {
+                'status': 'no_path',
+                'reason': 'Target support ticket was not found in your authorized workspace.',
+                'initial_facts': [],
+                'goal_facts': ['ticket_resolution_verified', 'support_open'],
+                'steps': [],
+                'total_cost': 0,
+                'explored_states': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+            }
+        if tk_row.get('status') == 'resolved':
+            return {
+                'status': 'no_op_satisfied',
+                'reason': f'Support ticket {tk_row["id"]} is already resolved. Objective already satisfied.',
+                'initial_facts': ['ticket_resolved', 'ticket_resolution_verified'],
+                'goal_facts': ['ticket_resolution_verified', 'support_open'],
+                'steps': [],
+                'total_cost': 0,
+                'explored_states': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+            }
+        if context.current_view == 'tickets':
+            initial_facts.update({'on_target_service', 'support_open'})
+        initial_facts.add('ticket_selected_for_resolution')
+        goal_facts = frozenset({'ticket_resolution_verified', 'support_open'})
 
     elif intent.objective == 'monthly_report':
         if context.current_view == 'reports':

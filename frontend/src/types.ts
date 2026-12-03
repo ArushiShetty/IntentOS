@@ -101,13 +101,19 @@ export interface IntentContext {
   product_ids?: string[];
   report_date_from?: string;
   report_date_to?: string;
+  active_filters?: Record<string, unknown>;
+  last_created_ticket_ids?: string[];
+  selected_ticket_id?: string | null;
 }
 
 export interface StructuredIntent {
   raw_text: string;
   objective:
     | 'investigate_payment'
+    | 'filter_payments'
     | 'triage_failed_payments'
+    | 'list_tickets'
+    | 'resolve_ticket'
     | 'monthly_report'
     | 'compare_products'
     | 'unsupported';

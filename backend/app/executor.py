@@ -253,8 +253,8 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
         }
 
     if action_name == 'SELECT_TICKETS':
-        created_ids = [tk['id'] for tk in (bag.get('created_tickets') or [])]
-        return {'type': 'SELECT_TICKETS', 'params': {'ticket_ids': created_ids}}
+        selected_ids = bag.get('selected_ticket_ids') or [tk['id'] for tk in (bag.get('created_tickets') or [])]
+        return {'type': 'SELECT_TICKETS', 'params': {'ticket_ids': selected_ids}}
 
     if action_name == 'finalize_support_handoff':
         return None
@@ -330,9 +330,32 @@ def _execute_step(
     if action_name == 'fetch_tickets':
         st = filters.get('status') or 'all'
         search_q = filters.get('search')
+        ticket_ids = set(filters.get('ticket_ids') or [])
         tks = repo.list_tickets(ws_id, status=st, search=search_q, limit=50)
+        if ticket_ids:
+            tks = [t for t in tks if t['id'] in ticket_ids]
+            bag['selected_ticket_ids'] = [t['id'] for t in tks]
         bag['tickets'] = tks
-        return {'count': len(tks), 'status_filter': st, 'search': search_q or ''}
+        return {'count': len(tks), 'status_filter': st, 'search': search_q or '', 'ticket_ids': [t['id'] for t in tks]}
+
+    if action_name == 'resolve_support_ticket':
+        require_write_role(actor)
+        tk_id = filters.get('ticket_id')
+        updated = repo.update_ticket_status(ws_id, tk_id, 'resolved') if tk_id else None
+        if not updated:
+            raise RuntimeError('Target support ticket not found in workspace.')
+        bag['resolved_ticket'] = updated
+        return {'ticket_id': updated['id'], 'status': updated['status']}
+
+    if action_name == 'verify_ticket_resolved':
+        tk = bag.get('resolved_ticket')
+        if not tk:
+            raise RuntimeError('No resolved ticket in state.')
+        check = repo.get_ticket(ws_id, tk['id'])
+        if not check or check['status'] != 'resolved':
+            raise RuntimeError('Postcondition failed: ticket status is not resolved.')
+        bag['selected_ticket_ids'] = [check['id']]
+        return {'ticket_id': check['id'], 'verified_status': check['status']}
 
     if action_name == 'create_batch_tickets':
         require_write_role(actor)
@@ -436,6 +459,8 @@ def _build_result_payload(intent: dict[str, Any], bag: dict[str, Any]) -> dict[s
         }
     if obj == 'list_tickets':
         return {**base, 'tickets': bag.get('tickets') or []}
+    if obj == 'resolve_ticket':
+        return {**base, 'ticket': bag.get('resolved_ticket')}
     if obj == 'monthly_report':
         return {**base, 'report': bag.get('report')}
     if obj == 'compare_products':

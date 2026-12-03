@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '../api';
 import type { Role, Transaction, TransactionFilters } from '../types';
@@ -9,6 +9,8 @@ interface TransactionsViewProps {
   selectedTransaction: Transaction | null;
   detailOpen: boolean;
   filters: TransactionFilters;
+  page?: number;
+  onPageChange?: (nextPage: number) => void;
   onFiltersChange: (next: TransactionFilters) => void;
   onSelectTransaction: (tx: Transaction | null, openDetail: boolean) => void;
   onTicketCreated: () => Promise<void>;
@@ -25,6 +27,8 @@ export function TransactionsView({
   selectedTransaction,
   detailOpen,
   filters,
+  page = 0,
+  onPageChange,
   onFiltersChange,
   onSelectTransaction,
   onTicketCreated,
@@ -33,6 +37,7 @@ export function TransactionsView({
   const [summary, setSummary] = useState('');
   const [creating, setCreating] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
+  const selectedRowRef = useRef<HTMLTableRowElement | null>(null);
 
   const filtered = useMemo(() => {
     return transactions.filter((tx) => {
@@ -50,6 +55,12 @@ export function TransactionsView({
     if (!selectedTransaction) return null;
     return transactions.find((t) => t.id === selectedTransaction.id) ?? selectedTransaction;
   }, [transactions, selectedTransaction]);
+
+  useEffect(() => {
+    if (activeTx?.id && selectedRowRef.current) {
+      selectedRowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activeTx?.id]);
 
   const canWrite = role === 'operator' || role === 'admin';
 
@@ -114,6 +125,15 @@ export function TransactionsView({
             onChange={(e) => onFiltersChange({ ...filters, search: e.target.value })}
             aria-label="Search transactions"
           />
+          {(filters.search.trim() !== '' || filters.status !== 'all') && (
+            <button
+              type="button"
+              className="btn-ghost small-btn"
+              onClick={() => onFiltersChange({ status: 'all', search: '' })}
+            >
+              Show all payments
+            </button>
+          )}
         </div>
 
         <div className="table-wrap">
@@ -132,6 +152,7 @@ export function TransactionsView({
               {filtered.map((tx) => (
                 <tr
                   key={tx.id}
+                  ref={activeTx?.id === tx.id ? selectedRowRef : undefined}
                   data-testid={`tx-row-${tx.reference}`}
                   className={activeTx?.id === tx.id ? 'selected-row' : undefined}
                   onClick={() => handleRowClick(tx)}
@@ -162,6 +183,32 @@ export function TransactionsView({
             </tbody>
           </table>
         </div>
+
+        {onPageChange && (
+          <div className="toolbar" style={{ marginTop: '0.75rem', justifyContent: 'space-between' }}>
+            <span className="muted-copy">
+              Page {page + 1} · {transactions.length} record(s) loaded (50/page)
+            </span>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button
+                type="button"
+                className="btn-ghost small-btn"
+                disabled={page === 0}
+                onClick={() => onPageChange(page - 1)}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                className="btn-ghost small-btn"
+                disabled={transactions.length < 50}
+                onClick={() => onPageChange(page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       <aside

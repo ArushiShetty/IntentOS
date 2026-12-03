@@ -521,3 +521,119 @@ def test_role_aware_audit_history_manual_mutations_and_generalized_intents():
     ).json()
     assert i_amt['objective'] == 'filter_payments'
     assert i_amt['filters']['min_amount_minor'] == 500000
+
+
+def test_intelligent_outcomes_and_contextual_followup_sequence():
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    txs = client.get('/transactions', headers=op_headers).json()['items']
+
+    # 1. Nonexistent transaction -> clarification_needed, no stale details
+    i_missing = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Find why PAY-SYN-999999 failed.'},
+    ).json()
+    assert i_missing['clarification_needed'] is True
+    assert i_missing['transaction_id'] is None
+
+    # 2. Successful payment investigation -> no_op_satisfied without fabricating failure reason
+    succeeded_tx = next(t for t in txs if t['status'] == 'succeeded')
+    i_succ = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Find why this successful payment failed.',
+            'context': {'current_view': 'transaction_detail', 'transaction_id': succeeded_tx['id']},
+        },
+    ).json()
+    p_succ = client.post('/runs/plan', headers=op_headers, json={'intent': i_succ}).json()['run']
+    assert p_succ['plan']['status'] == 'no_op_satisfied'
+    assert 'did not fail' in (p_succ['plan']['reason'] or '').lower()
+
+    # 3. Existing support ticket -> no_op_satisfied referencing existing ticket (no duplicate)
+    ticketed_tx = next(t for t in txs if t.get('ticket_id'))
+    i_dup = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Create a ticket for this payment.',
+            'context': {'current_view': 'transaction_detail', 'transaction_id': ticketed_tx['id']},
+        },
+    ).json()
+    p_dup = client.post('/runs/plan', headers=op_headers, json={'intent': i_dup}).json()['run']
+    assert p_dup['plan']['status'] == 'no_op_satisfied'
+    assert p_dup['plan'].get('existing_ticket_id') == ticketed_tx['ticket_id']
+
+    # 4. Resolve ticket -> approval-gated execution, then already-resolved -> no_op_satisfied
+    tks = client.get('/tickets?status=open', headers=op_headers).json()['items']
+    open_tk = tks[0]
+    i_res = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Resolve this ticket.', 'context': {'current_view': 'tickets', 'selected_ticket_id': open_tk['id']}},
+    ).json()
+    r_res = client.post('/runs/plan', headers=op_headers, json={'intent': i_res}).json()['run']
+    assert r_res['status'] == 'planned' and r_res['plan']['requires_approval'] is True
+    exec_res = client.post(f'/runs/{r_res["id"]}/approve-and-execute', headers=op_headers, json={}).json()['run']
+    assert exec_res['status'] == 'completed'
+    assert exec_res['result']['ticket']['status'] == 'resolved'
+
+    r_res_again = client.post('/runs/plan', headers=op_headers, json={'intent': i_res}).json()['run']
+    assert r_res_again['plan']['status'] == 'no_op_satisfied'
+
+    # 5. Insufficient matching products -> clarification_needed (does not ignore ₹1,000 budget)
+    i_budget = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Compare three laptops under ₹1,000.'},
+    ).json()
+    assert i_budget['clarification_needed'] is True
+    assert i_budget['clarification_type'] == 'select_products'
+
+    # 6. 4-step contextual follow-up sequence
+    s1 = client.post('/intents/interpret', headers=op_headers, json={'text': 'Show failed payments from the last seven days.'}).json()
+    assert s1['objective'] == 'filter_payments' and s1['time_range_days'] == 7
+
+    s2 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Only show those above ₹5,000.',
+            'context': {'current_view': 'transactions', 'active_filters': {'status': 'failed', 'time_range_days': 7}},
+        },
+    ).json()
+    assert s2['objective'] == 'filter_payments'
+    assert s2['filters']['status'] == 'failed'
+    assert s2['filters']['min_amount_minor'] == 500000
+    assert s2['time_range_days'] == 7
+
+    s3 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Create tickets for these payments if tickets do not already exist.',
+            'context': {'current_view': 'transactions', 'active_filters': {'status': 'failed', 'time_range_days': 7, 'min_amount_minor': 500000}},
+        },
+    ).json()
+    assert s3['objective'] == 'triage_failed_payments'
+    assert s3['filters']['min_amount_minor'] == 500000
+    r3 = client.post('/runs/plan', headers=op_headers, json={'intent': s3}).json()['run']
+    assert r3['status'] == 'planned'
+    e3 = client.post(f'/runs/{r3["id"]}/approve-and-execute', headers=op_headers, json={}).json()['run']
+    created_ids = [t['id'] for t in e3['result']['created_tickets']]
+    assert len(created_ids) >= 1
+
+    s4 = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Show me the tickets you just created.',
+            'context': {'current_view': 'tickets', 'last_created_ticket_ids': created_ids},
+        },
+    ).json()
+    assert s4['objective'] == 'list_tickets'
+    assert set(s4['filters']['ticket_ids']) == set(created_ids)
+    r4 = client.post('/runs/plan', headers=op_headers, json={'intent': s4, 'auto_execute_readonly': True}).json()['run']
+    assert r4['status'] == 'completed'
+    assert {t['id'] for t in r4['result']['tickets']} == set(created_ids)

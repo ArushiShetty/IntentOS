@@ -1046,12 +1046,6 @@ export function App() {
   const runList = runs ?? [];
   const compactConsole = activeTab !== 'overview';
   const contextualSuggestions = getContextualSuggestions(activeTab, session.role, selectedTransaction);
-  const entityContextLabel = [
-    selectedTransaction ? selectedTransaction.reference : null,
-    selectedProductIds.length > 0 ? `${selectedProductIds.length} products` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
 
   const pendingCount = overview
     ? Math.max(0, overview.total_transactions - overview.succeeded_transactions - overview.failed_transactions)
@@ -1158,7 +1152,6 @@ export function App() {
           <section className={`intent-console ${compactConsole ? 'compact' : ''}`}>
             <div className="inspector-head">
               <span className="eyebrow">Global intent</span>
-              {entityContextLabel && <span className="context-chip">{entityContextLabel}</span>}
             </div>
 
             <form

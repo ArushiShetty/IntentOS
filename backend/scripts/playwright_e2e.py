@@ -284,21 +284,30 @@ def main() -> int:
             page.wait_for_url(f'{FE_URL}/app/reports', timeout=15000)
             rep_panel = page.locator('[data-testid="report-summary-panel"]')
             rep_panel.wait_for(state='visible', timeout=10000)
-            assert '2026-10-01 to 2026-10-31' in page.locator('.page-head h1').inner_text()
+            assert 'October 2026' in page.locator('.page-head h1').inner_text()
+            assert '2026-10-01 to 2026-10-31' in page.locator('[data-testid="report-date-range"]').inner_text()
             assert page.locator('input[aria-label="Report start date"]').input_value() == '2026-10-01'
             assert page.locator('input[aria-label="Report end date"]').input_value() == '2026-10-31'
-            print('TEST_OCTOBER_REPORT: PASS (Give October\'s reports -> /app/reports 2026-10-01 to 2026-10-31)')
+            assert page.locator('.page-surface table').count() == 0, 'Reports must not include a duplicate transaction table'
+            print("TEST_OCTOBER_REPORT: PASS (Give October's reports -> /app/reports October 2026 / 2026-10-01 to 2026-10-31)")
 
-            # Test E + F: Last month report + CSV download
+            # Test E + F: Last month report + refined UX + CSV download + drill-downs
             _submit_global_intent(page, "Prepare a report using last month's data.")
             page.wait_for_url(f'{FE_URL}/app/reports', timeout=15000)
             rep_panel.wait_for(state='visible', timeout=10000)
             page.wait_for_function(
-                "() => document.querySelector('.page-head h1')?.textContent?.includes('2026-11-01 to 2026-11-30')",
+                "() => document.querySelector('.page-head h1')?.textContent?.includes('November 2026')",
                 timeout=15000,
             )
-            assert '2026-11-01 to 2026-11-30' in page.locator('.page-head h1').inner_text()
-            # Verify inclusive end-date input matches heading (2026-11-30, NOT 2026-12-01)
+            assert 'November 2026' in page.locator('.page-head h1').inner_text()
+            assert '2026-11-01 to 2026-11-30' in page.locator('[data-testid="report-date-range"]').inner_text()
+            assert 'Transactions (CSV matches all)' not in rep_panel.inner_text()
+            assert 'Transactions' in rep_panel.inner_text()
+            # Verify percentages appear alongside transaction status counts
+            succ_row_txt = page.locator('[data-testid="status-row-succeeded"]').inner_text()
+            fail_row_txt = page.locator('[data-testid="status-row-failed"]').inner_text()
+            assert '%' in succ_row_txt and '%' in fail_row_txt, f'Expected percentages on status rows: {succ_row_txt} / {fail_row_txt}'
+            # Verify inclusive end-date input matches heading range (2026-11-30, NOT 2026-12-01)
             assert page.locator('input[aria-label="Report start date"]').input_value() == '2026-11-01'
             assert page.locator('input[aria-label="Report end date"]').input_value() == '2026-11-30'
             with page.expect_download() as dl_info:
@@ -309,7 +318,37 @@ def main() -> int:
             assert 'reference,customer_label,amount_minor,amount_inr' in csv_rows[0]
             assert len(csv_rows) - 1 == 337, f'Expected 337 CSV rows matching Nov report, got {len(csv_rows) - 1}'
             page.screenshot(path=str(SHOT_DIR / '06_reports.png'))
-            print('TEST_E_AND_F: PASS (2026-11-01 to 2026-11-30 inclusive + 337-row CSV matching dashboard)')
+
+            # Drill-down 1: "View transactions" navigates to Payments with exact report date range & server pagination
+            page.locator('[data-testid="view-transactions-btn"]').click()
+            page.wait_for_url(f'{FE_URL}/app/transactions', timeout=15000)
+            page.locator('[data-testid="tx-date-range-pill"]').wait_for(state='visible', timeout=10000)
+            assert '2026-11-01 to 2026-11-30' in page.locator('[data-testid="tx-date-range-pill"]').inner_text()
+            page.wait_for_function(
+                "() => document.querySelector('.pager')?.textContent?.includes('337 matching record(s)')",
+                timeout=15000,
+            )
+
+            # Drill-down 2: Back to Reports -> click first failure reason -> Payments with failure reason + date range
+            page.click('nav.nav-list button:has-text("Reports")')
+            page.wait_for_url(f'{FE_URL}/app/reports', timeout=10000)
+            first_fail_btn = page.locator('[data-testid="failure-reasons-card"] button.bar-row-interactive').first
+            first_fail_btn.wait_for(state='visible', timeout=10000)
+            fail_testid = first_fail_btn.get_attribute('data-testid') or ''
+            expected_fail_code = fail_testid.replace('failure-reason-', '', 1)
+            expected_fail_count = int(first_fail_btn.locator('b').inner_text().replace(',', '').strip())
+            first_fail_btn.click()
+            page.wait_for_url(f'{FE_URL}/app/transactions', timeout=15000)
+            page.locator('[data-testid="tx-date-range-pill"]').wait_for(state='visible', timeout=10000)
+            assert '2026-11-01 to 2026-11-30' in page.locator('[data-testid="tx-date-range-pill"]').inner_text()
+            assert page.locator('select[aria-label="Filter transactions by status"]').input_value() == 'failed'
+            assert page.locator('input[aria-label="Search transactions"]').input_value() == expected_fail_code
+            page.wait_for_function(
+                f"() => document.querySelector('.pager')?.textContent?.includes('{expected_fail_count} matching record(s)')",
+                timeout=15000,
+            )
+            page.locator('button:has-text("Show all payments")').click()
+            print(f'TEST_E_AND_F: PASS (November 2026 + percentages + 337 CSV/drill-down + failure drill-down {expected_fail_code}={expected_fail_count})')
 
             # Test G: Cross-service ticket creation workflow (preview Cancel, then Approve -> Support + Activity check)
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')

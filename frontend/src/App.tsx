@@ -325,11 +325,22 @@ export function App() {
     if (tab === 'overview' && overview === null) {
       tasks.push(api.getOverview(180).then((r) => setOverview(r)));
     }
-    if (tab === 'transactions' && transactions === null) {
+    if (tab === 'transactions' && transactions === null && txReqSeqRef.current === 0) {
       setTxLoading(true);
+      const minMinor = transactionFilters.minAmountInr?.trim()
+        ? Math.round(Number(transactionFilters.minAmountInr) * 100)
+        : undefined;
       tasks.push(
         api
-          .listTransactions(undefined, { limit: 50 })
+          .listTransactions(undefined, {
+            limit: 50,
+            offset: txPage * 50,
+            status: transactionFilters.status !== 'all' ? transactionFilters.status : undefined,
+            search: transactionFilters.search.trim() || undefined,
+            min_amount_minor: minMinor !== undefined && !Number.isNaN(minMinor) ? minMinor : undefined,
+            from: transactionFilters.dateFrom || undefined,
+            to: transactionFilters.dateTo || undefined,
+          })
           .then((r) => {
             setTransactions(r.items);
             setTxTotalCount(r.total_count ?? r.items.length);
@@ -510,6 +521,18 @@ export function App() {
       void fetchTransactionsPage(clamped, transactionFilters);
     },
     [fetchTransactionsPage, transactionFilters],
+  );
+
+  const navigateToPaymentsWithFilters = useCallback(
+    (nextFilters: TransactionFilters) => {
+      setSelectedTransaction(null);
+      setDetailOpen(false);
+      setTransactionFilters(nextFilters);
+      setTxPage(0);
+      void fetchTransactionsPage(0, nextFilters);
+      navigate('/app/transactions');
+    },
+    [fetchTransactionsPage, navigate],
   );
 
   const fetchTicketsPage = useCallback(
@@ -1447,19 +1470,24 @@ export function App() {
                   setReportDateFrom(from);
                   setReportDateTo(to);
                 }}
-                onDrillDownFailure={(code, fromIso, toIso) => {
-                  const nextFilters: TransactionFilters = {
+                onViewTransactions={(fromIso, toIso) =>
+                  navigateToPaymentsWithFilters({
+                    status: 'all',
+                    search: '',
+                    minAmountInr: '',
+                    dateFrom: fromIso,
+                    dateTo: toIso,
+                  })
+                }
+                onDrillDownFailure={(code, fromIso, toIso) =>
+                  navigateToPaymentsWithFilters({
                     status: 'failed',
                     search: code,
                     minAmountInr: '',
                     dateFrom: fromIso,
                     dateTo: toIso,
-                  };
-                  setTransactionFilters(nextFilters);
-                  setTxPage(0);
-                  navigate('/app/transactions');
-                  void fetchTransactionsPage(0, nextFilters);
-                }}
+                  })
+                }
               />
             )}
 

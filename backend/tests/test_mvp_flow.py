@@ -1011,3 +1011,47 @@ def test_named_month_report_without_explicit_year():
         json={'text': 'Show failed payments that may need attention'},
     ).json()
     assert i_modal['objective'] != 'monthly_report'
+
+
+def test_report_drilldown_date_boundary_consistency():
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    all_tx = client.get('/transactions?limit=200', headers=op_headers).json()['items']
+    assert all_tx
+    sample_dt = all_tx[0]['created_at']
+    yr = int(sample_dt[:4])
+    mo = int(sample_dt[5:7])
+    next_yr = yr + 1 if mo == 12 else yr
+    next_mo = 1 if mo == 12 else mo + 1
+    from_iso = f'{yr}-{mo:02d}-01T00:00:00+00:00'
+    to_iso = f'{next_yr}-{next_mo:02d}-01T00:00:00+00:00'
+
+    rep = client.get('/reports/monthly', params={'from': from_iso, 'to': to_iso}, headers=op_headers).json()
+    tx_page = client.get(
+        '/transactions',
+        params={'from': rep['date_from'], 'to': rep['date_to'], 'limit': 50, 'offset': 0},
+        headers=op_headers,
+    ).json()
+    csv_resp = client.get('/reports/monthly.csv', params={'from': rep['date_from'], 'to': rep['date_to']}, headers=op_headers)
+    assert csv_resp.status_code == 200
+    csv_rows = [ln for ln in csv_resp.text.strip().splitlines() if ln]
+
+    assert tx_page['total_count'] == rep['total_transactions']
+    assert len(csv_rows) - 1 == rep['total_transactions']
+    assert sum(rep['status_breakdown'].values()) == rep['total_transactions']
+
+    for fail_code, fail_cnt in rep['failure_codes'].items():
+        drill = client.get(
+            '/transactions',
+            params={
+                'status': 'failed',
+                'search': fail_code,
+                'from': rep['date_from'],
+                'to': rep['date_to'],
+                'limit': 50,
+                'offset': 0,
+            },
+            headers=op_headers,
+        ).json()
+        assert drill['total_count'] == fail_cnt
+        assert all(item['failure_code'] == fail_code and item['status'] == 'failed' for item in drill['items'])

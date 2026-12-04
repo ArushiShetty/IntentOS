@@ -27,6 +27,14 @@ function formatAmount(minor: number, currency: string): string {
   return `${currency === 'INR' ? '₹' : `${currency} `}${(minor / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
 }
 
+function formatInclusiveEndDate(iso: string): string {
+  const datePart = iso.slice(0, 10);
+  const dt = new Date(`${datePart}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return datePart;
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
 export function TransactionsView({
   role,
   transactions,
@@ -201,9 +209,19 @@ export function TransactionsView({
         {filters.minAmountInr?.trim() && (
           <span className="pill iris">Min ₹{Number(filters.minAmountInr).toLocaleString('en-IN')}</span>
         )}
-        {filters.dateFrom && (
-          <span className="pill slate">From {filters.dateFrom.slice(0, 10)}</span>
-        )}
+        {filters.dateFrom && filters.dateTo ? (
+          <span className="pill slate" data-testid="tx-date-range-pill">
+            {filters.dateFrom.slice(0, 10)} to {formatInclusiveEndDate(filters.dateTo)}
+          </span>
+        ) : filters.dateFrom ? (
+          <span className="pill slate" data-testid="tx-date-range-pill">
+            From {filters.dateFrom.slice(0, 10)}
+          </span>
+        ) : filters.dateTo ? (
+          <span className="pill slate" data-testid="tx-date-range-pill">
+            Before {filters.dateTo.slice(0, 10)}
+          </span>
+        ) : null}
         {hasFilters && (
           <button
             type="button"

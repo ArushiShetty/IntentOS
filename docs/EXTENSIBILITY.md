@@ -30,4 +30,4 @@ Any external SaaS or organization system can plug into the same `SERVICE_REGISTR
 4. **Verify with `plan_with_diagnostics`**:
    Run `plan_with_diagnostics(initial_facts, goal_facts, domain_actions, role)` to confirm shortest-path planning, context shortcutting (skipping navigation if `on_incidents_view` is already in `initial_facts`), and RBAC enforcement (`viewer` blocked on write actions).
 
-See [test_extensibility.py](file:///c:/intentos/IntentOS/backend/tests/test_extensibility.py) for an executable verification of an isolated `it_incidents` adapter running on the unmodified `planner.py` engine.
+See [test_extensibility.py](file:///c:/intentos/IntentOS/backend/tests/test_extensibility.py) for executable verification of isolated `it_incidents` and `inventory` adapters running on the unmodified `planner.py` engine, and [ADDING_A_SERVICE.md](file:///c:/intentos/IntentOS/docs/ADDING_A_SERVICE.md) for the full 8-step service integration contract.

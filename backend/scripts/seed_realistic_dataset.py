@@ -87,50 +87,53 @@ def generate_dataset(workspace_mode: str = 'demo') -> dict[str, Any]:
             failed_tx_ids.append((tx_id, ref, f_code or 'unknown'))
 
     prod_rows = []
-    if workspace_mode == 'demo':
-        for i in range(1, 151):
-            pid = f'40000000-0000-4000-8000-{i:012d}'
-            cat = CATEGORIES[(i - 1) % len(CATEGORIES)]
-            sku = f'CAT-SYN-{i:03d}'
-            name = f'{cat} Model {i:03d} (Synthetic)'
-            price = rng.randint(150000, 14000000) if cat == 'Laptop' else rng.randint(149900, 2500000)
-            avail = 'in_stock' if i % 5 != 0 else ('limited' if i % 10 == 0 else 'preorder')
-            stock = rng.randint(1, 120)
-            specs = {'tier': 'enterprise' if i % 3 == 0 else 'standard', 'warranty_months': 12 + (i % 3) * 12}
-            prod_rows.append((
-                pid,
-                ws_id,
-                sku,
-                name,
-                cat,
-                price,
-                'INR',
-                avail,
-                stock,
-                f'Synthetic {cat} product #{i}.',
-                json.dumps(specs),
-                24 if i % 2 == 0 else 4,
-                125 if cat != 'Laptop' else 0,
-                'UPI, Cards, NetBanking' if cat != 'Laptop' else 'Corporate Procurement',
-                1 if i % 2 == 0 else 0,
-                (now - timedelta(days=i % 90)).isoformat(),
-            ))
+    prod_count = 150 if workspace_mode == 'demo' else 500
+    prod_id_prefix = '40000000' if workspace_mode == 'demo' else '60000000'
+    prod_sku_prefix = 'CAT-SYN' if workspace_mode == 'demo' else 'CAT-BMK'
+    for i in range(1, prod_count + 1):
+        pid = f'{prod_id_prefix}-0000-4000-8000-{i:012d}'
+        cat = CATEGORIES[(i - 1) % len(CATEGORIES)]
+        sku = f'{prod_sku_prefix}-{i:03d}'
+        name = f'{cat} Model {i:03d} (Synthetic)'
+        price = rng.randint(150000, 14000000) if cat == 'Laptop' else rng.randint(149900, 2500000)
+        avail = 'in_stock' if i % 5 != 0 else ('limited' if i % 10 == 0 else 'preorder')
+        stock = rng.randint(1, 120)
+        specs = {'tier': 'enterprise' if i % 3 == 0 else 'standard', 'warranty_months': 12 + (i % 3) * 12}
+        prod_rows.append((
+            pid,
+            ws_id,
+            sku,
+            name,
+            cat,
+            price,
+            'INR',
+            avail,
+            stock,
+            f'Synthetic {cat} product #{i}.',
+            json.dumps(specs),
+            24 if i % 2 == 0 else 4,
+            125 if cat != 'Laptop' else 0,
+            'UPI, Cards, NetBanking' if cat != 'Laptop' else 'Corporate Procurement',
+            1 if i % 2 == 0 else 0,
+            (now - timedelta(days=i % 90)).isoformat(),
+        ))
 
     op_id = '10000000-0000-4000-8000-000000000002'
     tk_rows = []
-    if workspace_mode == 'demo':
-        for idx, (tx_id, ref, f_code) in enumerate(failed_tx_ids[:197], start=100):
-            tk_id = f'30000000-0000-4000-8000-{idx:012d}'
-            t_status = 'resolved' if idx % 3 == 0 else 'open'
-            tk_rows.append((
-                tk_id,
-                ws_id,
-                tx_id,
-                f'Synthetic support ticket for {ref} ({f_code})',
-                t_status,
-                op_id,
-                (now - timedelta(days=idx % 60)).isoformat(),
-            ))
+    tk_cap = 197 if workspace_mode == 'demo' else 1500
+    tk_id_prefix = '30000000' if workspace_mode == 'demo' else '70000000'
+    for idx, (tx_id, ref, f_code) in enumerate(failed_tx_ids[:tk_cap], start=100):
+        tk_id = f'{tk_id_prefix}-0000-4000-8000-{idx:012d}'
+        t_status = 'resolved' if idx % 3 == 0 else 'open'
+        tk_rows.append((
+            tk_id,
+            ws_id,
+            tx_id,
+            f'Synthetic support ticket for {ref} ({f_code})',
+            t_status,
+            op_id,
+            (now - timedelta(days=idx % 60)).isoformat(),
+        ))
 
     return {
         'workspace_id': ws_id,

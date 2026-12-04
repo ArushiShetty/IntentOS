@@ -844,3 +844,86 @@ def test_checkpoint_08_navigation_activity_actor_and_budget_variants():
     i_cancelled_act = client.post('/intents/interpret', headers=op_headers, json={'text': 'Show cancelled workflows from yesterday.'}).json()
     assert i_cancelled_act['objective'] == 'query_activity'
     assert i_cancelled_act['filters']['status'] == 'cancelled'
+
+
+def test_checkpoint_10_security_audit_immutability_and_recovery():
+    """Verify Checkpoint 10 audit phrasing, immutability, Gemini fail-closed, cross-workspace block, and stale approval check."""
+    client = TestClient(create_app(':memory:'))
+    admin_headers = _login(client, '10000000-0000-4000-8000-000000000001')
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    iso_headers = _login(client, '10000000-0000-4000-8000-000000000004')
+
+    # 1. Seed operator run then verify Admin 'Show activity performed by Priya Nair.' + Operator denial on foreign actor
+    op_tx_i = client.post('/intents/interpret', headers=op_headers, json={'text': 'Show failed payments.'}).json()
+    op_tx_r = client.post('/runs/plan', headers=op_headers, json={'intent': op_tx_i, 'auto_execute_readonly': True}).json()['run']
+    assert op_tx_r['status'] == 'completed'
+
+    i_performed = client.post(
+        '/intents/interpret',
+        headers=admin_headers,
+        json={'text': 'Show activity performed by Priya Nair.'},
+    ).json()
+    assert i_performed['objective'] == 'query_activity'
+    assert i_performed['filters'].get('actor_id') == '10000000-0000-4000-8000-000000000002'
+    r_performed = client.post(
+        '/runs/plan',
+        headers=admin_headers,
+        json={'intent': i_performed, 'auto_execute_readonly': True},
+    ).json()['run']
+    assert r_performed['status'] == 'completed'
+    assert all(r['actor_id'] == '10000000-0000-4000-8000-000000000002' for r in r_performed['result']['activity_runs'])
+
+    i_failed_week = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Show failed workflows this week.'},
+    ).json()
+    assert i_failed_week['objective'] == 'query_activity'
+    assert i_failed_week['filters']['status'] == 'failed'
+    assert i_failed_week['filters']['period_label'] == 'This week'
+
+    # Operator asking for another member's activity is blocked
+    i_other_by_op = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Show activity performed by Aarav Mehta.'},
+    ).json()
+    r_other_by_op = client.post('/runs/plan', headers=op_headers, json={'intent': i_other_by_op}).json()['run']
+    assert r_other_by_op['status'] == 'blocked'
+
+    # 2. Audit log immutability: no DELETE/PATCH on /runs or /runs/{id}/events
+    assert client.delete(f'/runs/{op_tx_r["id"]}', headers=admin_headers).status_code == 405
+    assert client.patch(f'/runs/{op_tx_r["id"]}', headers=admin_headers, json={'status': 'failed'}).status_code == 405
+    assert client.delete(f'/runs/{op_tx_r["id"]}/events', headers=admin_headers).status_code == 405
+
+    # 3. Cross-workspace X-Workspace-Id / direct run access isolation
+    foreign_run = client.get(f'/runs/{op_tx_r["id"]}', headers=iso_headers)
+    assert foreign_run.status_code == 404
+    spoof_ws_hdr = {**op_headers, 'X-Workspace-Id': '00000000-0000-4000-8000-000000000099'}
+    ov_res = client.get('/overview', headers=spoof_ws_hdr)
+    assert ov_res.status_code == 403
+
+    # 4. Gemini unavailable -> fails closed on unsupported / ambiguous text without fabricating success
+    i_unsup = client.post('/intents/interpret', headers=op_headers, json={'text': 'Reserve a hotel room in Goa and order coffee'}).json()
+    assert i_unsup['clarification_needed'] is True or i_unsup['objective'] == 'unsupported'
+    r_unsup = client.post('/runs/plan', headers=op_headers, json={'intent': i_unsup}).json()['run']
+    assert r_unsup['status'] in ('blocked', 'failed')
+
+    # 5. Stale / expired / changed-scope approval safety
+    i_triage = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Create support tickets for failed payments without tickets from the last seven days.'},
+    ).json()
+    r_plan = client.post('/runs/plan', headers=op_headers, json={'intent': i_triage}).json()['run']
+    assert r_plan['status'] == 'planned'
+    # Tamper plan_hash directly in SQLite repo to simulate stale/mutated scope between plan & approval
+    repo = client.app.state.repo
+    conn = repo._connect()
+    conn.execute("UPDATE runs SET plan_hash = 'tampered-hash-mismatch' WHERE id = ?", (r_plan['id'],))
+    conn.commit()
+    repo._close(conn)
+    exec_tampered = client.post(f'/runs/{r_plan["id"]}/approve-and-execute', headers=op_headers, json={})
+    assert exec_tampered.status_code in (400, 409, 422)
+    tampered_row = repo.get_run('00000000-0000-4000-8000-000000000001', r_plan['id'])
+    assert tampered_row is not None and tampered_row['status'] != 'completed'

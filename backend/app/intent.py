@@ -151,7 +151,7 @@ _MERCHANT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _WORK_BY_PATTERN = re.compile(
-    r'\b(?:work\s+done\s+by|activity\s+(?:by|for)|workflows?\s+(?:by|for))\s+([a-z][a-z0-9\s\.\-@]{1,40}?)(?:\s+(?:today|yesterday|this\s+week|in\s+the\s+last|last\s+\d+\s+days?)|$)',
+    r'\b(?:work\s+done\s+by|activity\s+(?:(?:performed|executed|done|completed)\s+)?(?:by|for)|workflows?\s+(?:(?:performed|executed|run|created)\s+)?(?:by|for))\s+([a-z][a-z0-9\s\.\-@]{1,40}?)(?=\s+(?:today|yesterday|this\s+week|in\s+the\s+last|last\s+\d+\s+days?)\b|[.!?]|$)',
     re.IGNORECASE,
 )
 _GENAI_CLIENTS: dict[str, genai.Client] = {}

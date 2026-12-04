@@ -83,6 +83,52 @@ def main() -> int:
         assert rpc_r.status_code == 200 and rpc_r.json().get('total_transactions') == 0, f'RPC cross-tenant leak: {rpc_r.text}'
         print('RLS_RPC_SECURITY_INVOKER_ISOLATION: PASS (0 rows on foreign workspace)')
 
+        # 4. Audit trail RLS immutability & spoofed actor_id prevention
+        spoof_run = client.post(
+            f'{url}/rest/v1/runs',
+            headers=vw_h,
+            json={
+                'workspace_id': DEMO_WS,
+                'actor_id': '00000000-0000-4000-8000-000000000002',
+                'intent': {'objective': 'spoof'},
+                'plan': {'steps': []},
+                'status': 'completed',
+            },
+        )
+        assert spoof_run.status_code in (401, 403), f'Spoofed actor_id run insert allowed! {spoof_run.status_code} {spoof_run.text}'
+        print(f'RLS_RUNS_SPOOFED_ACTOR_BLOCKED: PASS ({spoof_run.status_code})')
+
+        before_runs = client.get(
+            f'{url}/rest/v1/runs?workspace_id=eq.{DEMO_WS}&select=id&limit=1',
+            headers={'apikey': pub_key, 'Authorization': f'Bearer {op_jwt}', 'Prefer': 'count=exact'},
+        )
+        before_cr = before_runs.headers.get('content-range', '')
+        before_count = int(before_cr.split('/')[-1]) if '/' in before_cr and before_cr.split('/')[-1].isdigit() else 0
+
+        del_run = client.delete(
+            f'{url}/rest/v1/runs?workspace_id=eq.{DEMO_WS}',
+            headers={**op_h, 'Prefer': 'return=representation'},
+        )
+        after_runs = client.get(
+            f'{url}/rest/v1/runs?workspace_id=eq.{DEMO_WS}&select=id&limit=1',
+            headers={'apikey': pub_key, 'Authorization': f'Bearer {op_jwt}', 'Prefer': 'count=exact'},
+        )
+        after_cr = after_runs.headers.get('content-range', '')
+        after_count = int(after_cr.split('/')[-1]) if '/' in after_cr and after_cr.split('/')[-1].isdigit() else 0
+        assert after_count == before_count, f'Audit rows changed on delete attempt! {before_count} -> {after_count} ({del_run.status_code} {del_run.text})'
+        print(f'RLS_RUNS_AUDIT_IMMUTABLE: PASS ({before_count} runs preserved; delete blocked status={del_run.status_code})')
+
+        # 5. Live read-only workspace row counts
+        counts: dict[str, int] = {}
+        for tbl in ('transactions', 'products', 'tickets', 'runs'):
+            cr_r = client.get(
+                f'{url}/rest/v1/{tbl}?workspace_id=eq.{DEMO_WS}&select=id&limit=1',
+                headers={'apikey': pub_key, 'Authorization': f'Bearer {op_jwt}', 'Prefer': 'count=exact'},
+            )
+            cr = cr_r.headers.get('content-range', '')
+            counts[tbl] = int(cr.split('/')[-1]) if '/' in cr and cr.split('/')[-1].isdigit() else 0
+        print(f'LIVE_DEMO_WORKSPACE_COUNTS: {counts}')
+
     return 0
 
 

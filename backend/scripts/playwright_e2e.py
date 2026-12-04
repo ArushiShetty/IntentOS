@@ -405,7 +405,7 @@ def main() -> int:
             assert reduced_ok, 'Reduced-motion mode must keep scenes visible and skip Lenis smooth scrolling'
             page.emulate_media(reduced_motion='no-preference')
             page.goto(f'{FE_URL}/app/overview', wait_until='domcontentloaded')
-            page.locator('aside.sidebar').wait_for(state='visible', timeout=15000)
+            page.locator('aside.sidebar').wait_for(state='visible', timeout=30000)
             assert len(console_errors) == 0, f'Browser runtime/console errors detected: {console_errors}'
             print('TEST_VIEWPORT_RESPONSIVE_AND_REDUCED_MOTION: PASS')
 

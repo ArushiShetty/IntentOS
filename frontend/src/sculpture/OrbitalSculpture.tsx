@@ -14,19 +14,41 @@ type Mode = 'assemble' | 'idle' | 'converge';
 
 const ORIGIN = new THREE.Vector3(0, 0, 0);
 
+/**
+ * Nine interlocking obsidian-chrome and iris-tinted orbital rings centered coaxially
+ * around the origin, forming the cohesive spherical armillary silhouette.
+ */
 const RINGS = [
-  { rest: [1.18, 0.22, 0.08] as const, speed: [0.11, 0.055, 0.03] as const, color: '#e8e5f4', metal: 0.08 },
-  { rest: [0.28, 1.22, 0.48] as const, speed: [0.045, 0.1, 0.07] as const, color: '#d9d3e7', metal: 0.1 },
-  { rest: [0.72, 0.38, 1.15] as const, speed: [0.08, 0.035, 0.09] as const, color: '#c4b4ef', metal: 0.14 },
-  { rest: [0.42, 0.92, 0.18] as const, speed: [0.055, 0.08, 0.04] as const, color: '#f0edf5', metal: 0.07 },
-  { rest: [1.08, 0.78, 0.62] as const, speed: [0.07, 0.045, 0.11] as const, color: '#b69af7', metal: 0.16 },
-  { rest: [0.18, 0.52, 1.28] as const, speed: [0.035, 0.09, 0.06] as const, color: '#d8c9ff', metal: 0.12 },
+  { rest: [1.18, 0.22, 0.08] as const, speed: [0.09, 0.045, 0.025] as const, color: '#e8e5f4', metal: 0.08, tier: 'outer' as const },
+  { rest: [0.28, 1.22, 0.48] as const, speed: [0.04, 0.08, 0.055] as const, color: '#d9d3e7', metal: 0.1, tier: 'outer' as const },
+  { rest: [0.72, 0.38, 1.15] as const, speed: [0.07, 0.03, 0.075] as const, color: '#c4b4ef', metal: 0.13, tier: 'outer' as const },
+  { rest: [0.42, 0.92, 0.18] as const, speed: [0.045, 0.07, 0.035] as const, color: '#f0edf5', metal: 0.07, tier: 'outer' as const },
+  { rest: [1.08, 0.78, 0.62] as const, speed: [0.06, 0.04, 0.09] as const, color: '#b69af7', metal: 0.15, tier: 'outer' as const },
+  { rest: [0.18, 0.52, 1.28] as const, speed: [0.03, 0.075, 0.05] as const, color: '#d8c9ff', metal: 0.11, tier: 'outer' as const },
+  // Three additional interlocking inner/axial chrome-iris rings requested for homepage depth
+  { rest: [1.46, 0.44, 0.92] as const, speed: [0.05, 0.065, 0.04] as const, color: '#e0daf0', metal: 0.09, tier: 'inner' as const },
+  { rest: [0.64, 1.48, 0.32] as const, speed: [0.055, 0.038, 0.07] as const, color: '#9e82e8', metal: 0.14, tier: 'inner' as const },
+  { rest: [0.96, 0.16, 1.44] as const, speed: [0.035, 0.06, 0.05] as const, color: '#d2c9e8', metal: 0.1, tier: 'inner' as const },
 ];
+
+function detectAdaptiveQuality(compact: boolean): { lowPower: boolean; maxDpr: number; ringCount: number } {
+  if (typeof navigator === 'undefined') {
+    return { lowPower: false, maxDpr: compact ? 1.25 : 1.35, ringCount: RINGS.length };
+  }
+  const cores = navigator.hardwareConcurrency || 8;
+  const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8;
+  const isNarrow = typeof window !== 'undefined' && window.innerWidth < 768;
+  const lowPower = cores <= 4 || mem <= 4 || isNarrow;
+  return {
+    lowPower,
+    maxDpr: lowPower ? 1.1 : compact ? 1.25 : 1.35,
+    ringCount: compact ? 6 : RINGS.length,
+  };
+}
 
 /**
  * Pure Three.js studio environment cubemap built via PMREMGenerator.
- * Eliminates external HDR downloads and @react-three/drei bundle weight while
- * preserving high-contrast chrome reflections for Obsidian Iris Chrome rings.
+ * Eliminates external HDR fetches while keeping rich specular contrast on chrome rings.
  */
 function StudioEnvironment() {
   const { gl, scene } = useThree();
@@ -39,22 +61,16 @@ function StudioEnvironment() {
     envScene.background = new THREE.Color('#09070f');
 
     const panelGeo = new THREE.PlaneGeometry(1, 1);
-
     const panels: {
       pos: [number, number, number];
       rot: [number, number, number];
       scale: [number, number, number];
       color: string;
     }[] = [
-      // Bright cool overhead studio softbox
       { pos: [0, 6.2, 1.5], rot: [Math.PI / 2, 0, 0], scale: [10, 6, 1], color: '#ffffff' },
-      // Primary crisp silver key card
       { pos: [5.5, 3.2, 3.6], rot: [0, -Math.PI / 3, 0], scale: [6.5, 7, 1], color: '#f4f0ff' },
-      // Iris violet fill panel
       { pos: [-5.8, -0.8, 3.2], rot: [0, Math.PI / 2.6, 0], scale: [7, 5.5, 1], color: '#9c7ef5' },
-      // Soft platinum rear rim strip
       { pos: [0, 2.5, -6.2], rot: [0.25, 0, 0], scale: [11, 3.4, 1], color: '#dcd4f2' },
-      // Deep aubergine bounce floor
       { pos: [0, -5.8, 0.8], rot: [-Math.PI / 2, 0, 0], scale: [10, 8, 1], color: '#3b2b63' },
     ];
 
@@ -91,44 +107,46 @@ function Ring({
   mode,
   reduced,
   geometry,
+  material,
 }: {
   index: number;
   mode: Mode;
   reduced: boolean;
   geometry: THREE.TorusGeometry;
+  material: THREE.Material;
 }) {
   const ref = useRef<THREE.Mesh>(null);
   const cfg = RINGS[index];
   const startRot = useMemo(
-    () => new THREE.Euler(cfg.rest[0] + 1.45, cfg.rest[1] - 1.15, cfg.rest[2] + 0.95),
+    () => new THREE.Euler(cfg.rest[0] + 0.55, cfg.rest[1] - 0.45, cfg.rest[2] + 0.35),
     [cfg],
   );
   const rest = useMemo(() => new THREE.Euler(...cfg.rest), [cfg]);
   const startPos = useMemo(
     () =>
       new THREE.Vector3(
-        Math.sin(index * 1.47) * 1.32,
-        Math.cos(index * 1.13) * 1.1,
-        (index - 2.5) * 0.42,
+        Math.sin(index * 1.47) * 0.14,
+        Math.cos(index * 1.13) * 0.12,
+        (index - 4) * 0.04,
       ),
     [index],
   );
-  const progress = useRef(reduced ? 1 : 0);
+  const progress = useRef(reduced ? 1 : 0.25);
   const spin = useRef(index * 0.7);
 
   useFrame((_, dt) => {
     const mesh = ref.current;
     if (!mesh) return;
     const clampedDt = Math.min(dt, 0.05);
-    progress.current = THREE.MathUtils.damp(progress.current, 1, 3.4, clampedDt);
+    progress.current = THREE.MathUtils.damp(progress.current, 1, 5.8, clampedDt);
     const assemble = progress.current;
-    mesh.scale.setScalar(THREE.MathUtils.lerp(0.2, 1, assemble));
+    mesh.scale.setScalar(THREE.MathUtils.lerp(0.84, 1, assemble));
     mesh.position.lerpVectors(startPos, ORIGIN, assemble);
 
     if (mode === 'converge') {
-      mesh.rotation.x = THREE.MathUtils.damp(mesh.rotation.x, Math.PI / 2 + index * 0.035, 3.6, clampedDt);
-      mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, 0.045 * index, 3.6, clampedDt);
-      mesh.rotation.z = THREE.MathUtils.damp(mesh.rotation.z, index * 0.52, 3.6, clampedDt);
+      mesh.rotation.x = THREE.MathUtils.damp(mesh.rotation.x, Math.PI / 2 + index * 0.03, 3.8, clampedDt);
+      mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, 0.04 * index, 3.8, clampedDt);
+      mesh.rotation.z = THREE.MathUtils.damp(mesh.rotation.z, index * 0.42, 3.8, clampedDt);
       return;
     }
 
@@ -136,71 +154,107 @@ function Ring({
     const x = THREE.MathUtils.lerp(startRot.x, rest.x, assemble);
     const y = THREE.MathUtils.lerp(startRot.y, rest.y, assemble);
     const z = THREE.MathUtils.lerp(startRot.z, rest.z, assemble);
-    mesh.rotation.x = x + (reduced ? 0 : Math.sin(spin.current * cfg.speed[0]) * 0.1);
-    mesh.rotation.y = y + (reduced ? 0 : spin.current * cfg.speed[1] * 0.28);
-    mesh.rotation.z = z + (reduced ? 0 : Math.cos(spin.current * cfg.speed[2]) * 0.07);
+    mesh.rotation.x = x + (reduced ? 0 : Math.sin(spin.current * cfg.speed[0]) * 0.08);
+    mesh.rotation.y = y + (reduced ? 0 : spin.current * cfg.speed[1] * 0.24);
+    mesh.rotation.z = z + (reduced ? 0 : Math.cos(spin.current * cfg.speed[2]) * 0.06);
   });
 
   return (
-    <mesh ref={ref} geometry={geometry} rotation={cfg.rest as unknown as [number, number, number]}>
-      <meshPhysicalMaterial
-        color={cfg.color}
-        metalness={1}
-        roughness={cfg.metal}
-        iridescence={0.72}
-        iridescenceIOR={1.22}
-        iridescenceThicknessRange={[80, 380]}
-        clearcoat={1}
-        clearcoatRoughness={0.12}
-        envMapIntensity={1.8}
-        reflectivity={1}
-        specularIntensity={1}
-      />
-    </mesh>
+    <mesh
+      ref={ref}
+      geometry={geometry}
+      material={material}
+      rotation={cfg.rest as unknown as [number, number, number]}
+    />
   );
 }
 
 function Scene({
   mode,
   reduced,
+  lowPower,
+  ringCount,
   pointerRef,
   scrollProgressRef,
 }: {
   mode: Mode;
   reduced: boolean;
+  lowPower: boolean;
+  ringCount: number;
   pointerRef: MutableRefObject<{ x: number; y: number }>;
   scrollProgressRef?: MutableRefObject<number>;
 }) {
   const group = useRef<THREE.Group>(null);
-  const geometry = useMemo(() => new THREE.TorusGeometry(1.04, 0.044, 28, 144), []);
+  const geometries = useMemo(
+    () => ({
+      outer: new THREE.TorusGeometry(1.06, 0.043, lowPower ? 16 : 22, lowPower ? 72 : 108),
+      inner: new THREE.TorusGeometry(0.93, 0.036, lowPower ? 14 : 20, lowPower ? 64 : 96),
+    }),
+    [lowPower],
+  );
+
+  // Pool materials so multiple rings never compile duplicate shader programs
+  const materials = useMemo(() => {
+    return RINGS.slice(0, ringCount).map((cfg) =>
+      lowPower
+        ? new THREE.MeshStandardMaterial({
+            color: cfg.color,
+            metalness: 0.96,
+            roughness: cfg.metal + 0.04,
+            envMapIntensity: 1.75,
+          })
+        : new THREE.MeshPhysicalMaterial({
+            color: cfg.color,
+            metalness: 1,
+            roughness: cfg.metal,
+            iridescence: 0.65,
+            iridescenceIOR: 1.22,
+            iridescenceThicknessRange: [80, 360],
+            clearcoat: 0.85,
+            clearcoatRoughness: 0.14,
+            envMapIntensity: 1.8,
+            reflectivity: 1,
+            specularIntensity: 1,
+          }),
+    );
+  }, [lowPower, ringCount]);
 
   useEffect(() => {
     return () => {
-      geometry.dispose();
+      geometries.outer.dispose();
+      geometries.inner.dispose();
+      materials.forEach((m) => m.dispose());
     };
-  }, [geometry]);
+  }, [geometries, materials]);
 
   useFrame((state, dt) => {
     if (!group.current) return;
     const clampedDt = Math.min(dt, 0.05);
     const t = reduced ? 0 : state.clock.elapsedTime;
-    const scrollShift = reduced ? 0 : (scrollProgressRef?.current || 0) * 0.72;
-    const tx = pointerRef.current.y * 0.2 + Math.sin(t * 0.22) * 0.035 + scrollShift * 0.35;
-    const ty = pointerRef.current.x * 0.24 + t * 0.055 + scrollShift;
+    const scrollShift = reduced ? 0 : (scrollProgressRef?.current || 0) * 0.42;
+    const tx = pointerRef.current.y * 0.14 + Math.sin(t * 0.2) * 0.03 + scrollShift * 0.25;
+    const ty = pointerRef.current.x * 0.18 + t * 0.048 + scrollShift;
     group.current.rotation.x = THREE.MathUtils.damp(group.current.rotation.x, tx, 2.8, clampedDt);
     group.current.rotation.y = THREE.MathUtils.damp(group.current.rotation.y, ty, 2.8, clampedDt);
   });
 
   return (
     <>
-      <ambientLight intensity={0.3} />
-      <spotLight position={[4.2, 5.2, 3.2]} intensity={32} color="#f7f4ff" angle={0.42} penumbra={0.85} />
-      <spotLight position={[-4.2, -2.2, 2.8]} intensity={18} color="#8d74e8" angle={0.55} penumbra={1} />
-      <pointLight position={[0, 0.2, 2.6]} intensity={7} color="#cbb6ff" />
+      <ambientLight intensity={0.32} />
+      <directionalLight position={[4.2, 5.2, 3.2]} intensity={3.1} color="#f7f4ff" />
+      <directionalLight position={[-4.2, -2.2, 2.8]} intensity={1.85} color="#8d74e8" />
+      <pointLight position={[0, 0.2, 2.8]} intensity={6.5} color="#cbb6ff" />
       <StudioEnvironment />
       <group ref={group}>
-        {RINGS.map((_, i) => (
-          <Ring key={i} index={i} mode={mode} reduced={reduced} geometry={geometry} />
+        {RINGS.slice(0, ringCount).map((cfg, i) => (
+          <Ring
+            key={i}
+            index={i}
+            mode={mode}
+            reduced={reduced}
+            geometry={cfg.tier === 'inner' ? geometries.inner : geometries.outer}
+            material={materials[i]}
+          />
         ))}
       </group>
     </>
@@ -212,7 +266,7 @@ function Fallback({ compact }: { compact?: boolean }) {
     <div
       className={`sculpture-fallback ${compact ? 'compact' : ''}`}
       role="img"
-      aria-label="Six interlocking metallic rings"
+      aria-label="Interlocking metallic orbital rings"
     >
       {Array.from({ length: 6 }).map((_, i) => (
         <span key={i} className={`fallback-ring r${i + 1}`} />
@@ -232,11 +286,15 @@ export function OrbitalSculpture({
 }) {
   const [webgl, setWebgl] = useState(true);
   const [inView, setInView] = useState(true);
+  const [tabVisible, setTabVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  );
   const stageRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef({ x: 0, y: 0 });
   const [mode, setMode] = useState<Mode>('assemble');
   const reduced =
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const quality = useMemo(() => detectAdaptiveQuality(compact), [compact]);
 
   useEffect(() => {
     try {
@@ -246,14 +304,24 @@ export function OrbitalSculpture({
     } catch {
       setWebgl(false);
     }
+
+    const onVisibility = () => setTabVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', onVisibility);
+
     const el = stageRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      ([entry]) => setInView(entry.isIntersecting),
-      { threshold: 0.05 },
-    );
-    io.observe(el);
-    return () => io.disconnect();
+    let io: IntersectionObserver | null = null;
+    if (el && typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        ([entry]) => setInView(entry.isIntersecting),
+        { threshold: 0.06 },
+      );
+      io.observe(el);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      io?.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -261,7 +329,7 @@ export function OrbitalSculpture({
       setMode('converge');
       return;
     }
-    const t = window.setTimeout(() => setMode('idle'), reduced ? 0 : 1800);
+    const t = window.setTimeout(() => setMode('idle'), reduced ? 0 : 950);
     return () => window.clearTimeout(t);
   }, [converge, reduced]);
 
@@ -273,6 +341,8 @@ export function OrbitalSculpture({
       y: ((e.clientY - r.top) / r.height - 0.5) * 2,
     };
   };
+
+  const activeLoop = inView && tabVisible && !reduced;
 
   return (
     <div
@@ -286,20 +356,34 @@ export function OrbitalSculpture({
       <div className="sculpture-glow" aria-hidden="true" />
       {webgl ? (
         <Canvas
-          frameloop={inView && !reduced ? 'always' : 'demand'}
-          dpr={[1, 1.5]}
-          gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
-          camera={{ position: [0, 0, compact ? 4.95 : 4.55], fov: 34 }}
+          frameloop={activeLoop ? 'always' : 'demand'}
+          dpr={[1, quality.maxDpr]}
+          gl={{
+            antialias: !quality.lowPower,
+            alpha: true,
+            powerPreference: 'high-performance',
+          }}
+          camera={{ position: [0, 0, compact ? 4.85 : 4.45], fov: 34 }}
           onCreated={({ gl }) => {
             gl.setClearColor(0x000000, 0);
             gl.toneMapping = THREE.ACESFilmicToneMapping;
-            gl.toneMappingExposure = 1.05;
+            gl.toneMappingExposure = 1.08;
+            const canvas = gl.domElement;
+            const onLost = (ev: Event) => {
+              ev.preventDefault();
+              setWebgl(false);
+            };
+            const onRestored = () => setWebgl(true);
+            canvas.addEventListener('webglcontextlost', onLost, { once: true });
+            canvas.addEventListener('webglcontextrestored', onRestored, { once: true });
           }}
         >
           <Suspense fallback={null}>
             <Scene
               mode={converge ? 'converge' : mode}
               reduced={reduced}
+              lowPower={quality.lowPower}
+              ringCount={quality.ringCount}
               pointerRef={pointerRef}
               scrollProgressRef={scrollProgressRef}
             />

@@ -173,12 +173,12 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
             <span className="pill iris">
               <ActiveIcon size={13} aria-hidden="true" /> {activeService.name}
             </span>
-            <span className="mono muted">{activeService.route}</span>
+            <span className="pill mint" style={{ fontSize: 10 }}>Implemented</span>
           </div>
           <h3>{activeService.name} Adapter</h3>
           <p>{activeService.summary}</p>
           <div className="service-detail-actions">
-            <span className="eyebrow">Registered actions</span>
+            <span className="eyebrow">Registered actions · {activeService.route}</span>
             <code className="mono">{activeService.actions}</code>
           </div>
           <div className="service-selector-pills" role="group" aria-label="Select service details">

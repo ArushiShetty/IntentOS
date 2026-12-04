@@ -361,11 +361,23 @@ export function TransactionsView({
 
               {activeTx.ticket_id ? (
                 <div className="metric" data-testid="linked-ticket-box" style={{ display: 'grid', gap: 10 }}>
-                  <span className="eyebrow">Linked support ticket</span>
+                  <span className="eyebrow">Linked support case</span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                    <span className={`pill ${activeTx.status === 'failed' ? 'rose' : activeTx.status === 'succeeded' ? 'mint' : 'amber'}`}>
+                      Payment: {activeTx.status}
+                    </span>
+                    <span className={`pill ${activeTx.ticket_status === 'resolved' ? 'mint' : 'iris'}`}>
+                      Support case: {activeTx.ticket_status || 'open'}
+                    </span>
+                  </div>
                   <p style={{ margin: 0 }}>
-                    <span className="pill iris">{activeTx.ticket_status || 'open'}</span>{' '}
                     {activeTx.ticket_summary || 'Support ticket exists for this payment.'}
                   </p>
+                  {activeTx.status === 'failed' && activeTx.ticket_status === 'resolved' && (
+                    <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+                      Support investigation is complete while the historical payment record remains failed.
+                    </p>
+                  )}
                   {onOpenLinkedTicket && (
                     <button type="button" className="btn btn-ghost" onClick={() => onOpenLinkedTicket(activeTx)}>
                       Open ticket in Support

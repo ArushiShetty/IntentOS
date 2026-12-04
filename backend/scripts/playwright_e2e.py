@@ -164,9 +164,17 @@ def main() -> int:
             # Sign in as operator
             _login_ui(page, 'operator@intentos.local')
             page.wait_for_function(
-                "() => !document.querySelector('.metrics .metric b')?.textContent?.includes('—')",
+                "() => document.querySelector('.metrics .metric b') && !document.querySelector('.skeleton-value')",
                 timeout=15000,
             )
+            # Checkpoint 09 UI checks: account menu collapsed on sign-in, expands only on click, closes outside; no 'overview' chip
+            assert page.locator('.account-menu').count() == 0, 'Account card must start collapsed upon sign-in'
+            assert page.locator('.intent-console .context-chip').count() == 0, 'Redundant overview badge must be removed near Run intent'
+            assert page.locator('.overview-health').is_visible(), 'Overview payment status distribution must be visible'
+            page.locator('.account button').first.click()
+            page.locator('.account-menu').wait_for(state='visible', timeout=5000)
+            page.locator('h1').first.click()
+            assert page.locator('.account-menu').count() == 0, 'Account menu must collapse on outside click'
             page.screenshot(path=str(SHOT_DIR / '03_overview.png'))
 
             # Test A + O: From Overview, submit "Find why PAY-SYN-1001 failed."
@@ -364,9 +372,13 @@ def main() -> int:
             page.locator('.drawer button[aria-label="Close"]').click()
             print('TEST_N_AND_ACTIVITY_INTENT: PASS (intent-filtered Activity + distinct audit layers + Operator actor)')
 
-            # Viewport & responsive overflow check across 1920, 1280, Tablet, Mobile + reduced-motion check
-            for vw, vh in ((1920, 1080), (1280, 720), (768, 1024), (390, 844)):
+            # Viewport & responsive overflow check across Desktop, Tablet, and Mobile (down to 320px) + reduced-motion check
+            for vw, vh in ((1920, 1080), (1440, 900), (1280, 720), (768, 1024), (390, 844), (320, 640)):
                 page.set_viewport_size({'width': vw, 'height': vh})
+                if vw == 768:
+                    page.goto(f'{FE_URL}/app/overview', wait_until='domcontentloaded')
+                    page.locator('.overview-health').wait_for(state='visible', timeout=10000)
+                    page.screenshot(path=str(SHOT_DIR / '15_tablet_overview.png'))
                 _submit_global_intent(page, 'Find why PAY-SYN-1001 failed.')
                 page.wait_for_url(f'{FE_URL}/app/transactions', timeout=15000)
                 page.locator('[data-testid="transaction-detail-panel"]').wait_for(state='visible', timeout=10000)
@@ -375,6 +387,11 @@ def main() -> int:
                 if vw == 390:
                     page.screenshot(path=str(SHOT_DIR / '10_mobile_payments.png'))
                 page.keyboard.press('Escape')
+                if vw == 390:
+                    page.locator('button[aria-label="Open navigation"]').click()
+                    page.locator('aside.sidebar.open').wait_for(state='visible', timeout=5000)
+                    page.screenshot(path=str(SHOT_DIR / '16_mobile_nav_drawer.png'))
+                    page.locator('.scrim.open').click(position={'x': 350, 'y': 200})
             page.set_viewport_size({'width': 1440, 'height': 900})
             page.emulate_media(reduced_motion='reduce')
             page.goto(f'{FE_URL}/', wait_until='domcontentloaded')

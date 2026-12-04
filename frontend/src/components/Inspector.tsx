@@ -138,17 +138,30 @@ export function Inspector({
   }
 
   if (!run && !clarification && (lifecycle === 'planning' || lifecycle === 'executing')) {
+    const activeStageIdx = lifecycle === 'executing' ? 3 : 1;
+    const stages = ['Understand', 'Plan', 'Authorize', 'Execute', 'Verify'] as const;
     return (
       <section className="inspector collapsed" aria-live="polite">
         <div className="inspector-head">
           <div className="receipt-lead">
             <span className="eyebrow">Workflow</span>
             <strong>{lifecycle === 'executing' ? 'Executing workflow…' : 'Planning workflow…'}</strong>
-            <span className="receipt-detail">Validating permissions, route state, and shortest action sequence.</span>
+            <span className="receipt-detail">Computing shortest valid sequence and enforcing permissions.</span>
           </div>
           <div className="inspector-actions">
             <span className="pill iris">{lifecycle === 'executing' ? 'Executing' : 'Planning'}</span>
           </div>
+        </div>
+        <div className="live-rail" aria-label="Live execution stages">
+          {stages.map((st, idx) => (
+            <div
+              key={st}
+              className={`live-rail-step ${idx < activeStageIdx ? 'is-done' : idx === activeStageIdx ? 'is-active' : ''}`}
+            >
+              <span className="live-dot" />
+              <span className="mono">{st}</span>
+            </div>
+          ))}
         </div>
       </section>
     );
@@ -341,6 +354,11 @@ export function Inspector({
               {open ? 'Hide details' : 'View workflow'}
             </button>
           )}
+          {run && (
+            <button className="quiet" onClick={onOpenActivity} type="button">
+              View audit history
+            </button>
+          )}
           {!isApprovalPending && !busy && (
             <button
               className="quiet"
@@ -457,7 +475,7 @@ export function Inspector({
             </>
           )}
 
-          <div className="toolbar" style={{ marginTop: 10 }}>
+          <div className="toolbar approval-sticky-footer">
             <button className="btn btn-ghost" onClick={onCancel} type="button" disabled={busy}>
               Cancel
             </button>
@@ -587,7 +605,10 @@ export function Inspector({
                           <NodeIcon state={state} />
                           <b>{s.label || s.name.replace(/_/g, ' ')}</b>
                         </span>
-                        <div className="node-badges">
+                          <div className="node-badges">
+                          <span className="pill slate">
+                            {s.action_type === 'ui' ? 'UI' : 'Server'}
+                          </span>
                           <span className="pill">{inferServiceDestination(s.name)}</span>
                           <span className={`pill ${statusPillCls}`}>{stLabel}</span>
                         </div>
@@ -636,23 +657,39 @@ export function Inspector({
             <article>
               <p className="eyebrow">UI verification</p>
               <p>
-                {uiEvents.length > 0
-                  ? `${uiEvents.length} client UI action(s) confirmed`
-                  : run.status === 'completed'
-                    ? steps.length === 0
-                      ? 'Existing service state validated'
-                      : 'Destination state verified'
-                    : 'No client verification recorded'}
+                {run.status === 'blocked'
+                  ? 'Not executed — denied before dispatch'
+                  : run.status === 'cancelled'
+                    ? 'Not executed — approval cancelled'
+                    : run.status === 'failed'
+                      ? 'Failed — required destination state not verified'
+                      : uiEvents.length > 0
+                        ? `Passed — ${uiEvents.length} client UI action(s) confirmed`
+                        : run.status === 'completed'
+                          ? steps.length === 0
+                            ? 'Not applicable — existing context already verified'
+                            : 'Passed — destination state verified'
+                          : run.status === 'planned'
+                            ? 'Pending — awaiting approval'
+                            : 'Pending — awaiting UI verification'}
               </p>
             </article>
             <article>
               <p className="eyebrow">Server verification</p>
               <p>
-                {serverEvents.length > 0
-                  ? `${serverEvents.length} server step(s) independently verified`
-                  : run.status === 'blocked'
-                    ? 'Execution prevented by policy'
-                    : 'No server steps verified'}
+                {run.status === 'blocked'
+                  ? 'Not executed — blocked by policy'
+                  : run.status === 'cancelled'
+                    ? 'Not executed — cancelled before writes'
+                    : run.status === 'failed'
+                      ? 'Failed — server execution or assertion incomplete'
+                      : serverEvents.length > 0
+                        ? `Passed — ${serverEvents.length} server step(s) independently verified`
+                        : run.status === 'completed'
+                          ? 'Not applicable — read-only destination view check'
+                          : run.status === 'planned'
+                            ? 'Pending — awaiting exact-scope approval'
+                            : 'Pending — awaiting server verification'}
               </p>
             </article>
           </div>

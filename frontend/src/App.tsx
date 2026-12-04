@@ -62,12 +62,65 @@ const NAV_ITEMS: { id: NavTab; label: string; path: string; icon: typeof Home }[
   { id: 'history', label: 'Activity', path: '/app/history', icon: Activity },
 ];
 
-const SUGGESTIONS = [
-  'Find why PAY-SYN-1001 failed.',
-  'Compare three laptops under ₹80,000.',
-  "Prepare a report using last month's data.",
-  'Create support tickets for failed payments without one in the last 7 days.',
-];
+function getContextualSuggestions(
+  tab: NavTab,
+  role: SessionUser['role'],
+  selectedTx: Transaction | null,
+): string[] {
+  if (tab === 'transactions' && selectedTx) {
+    const items = [`Why did ${selectedTx.reference} fail?`, `Open the ticket linked to ${selectedTx.reference}.`];
+    if (role !== 'viewer' && !selectedTx.ticket_id && selectedTx.status === 'failed') {
+      items.push(`Create a support ticket for ${selectedTx.reference}.`);
+    }
+    items.push('Find failed payments above ₹10,000.');
+    return items;
+  }
+  if (tab === 'products') {
+    return [
+      'Compare three laptops under ₹80,000.',
+      'Find failed payments above ₹10,000.',
+      'Show my activity today.',
+    ];
+  }
+  if (tab === 'tickets') {
+    return [
+      'Show open support tickets.',
+      'Find why PAY-SYN-1001 failed.',
+      ...(role !== 'viewer'
+        ? ['Create support tickets for failed payments without one in the last 7 days.']
+        : ['Show my activity today.']),
+    ];
+  }
+  if (tab === 'reports') {
+    return [
+      "Prepare a report using last month's data.",
+      'Find failed payments above ₹10,000.',
+      'Show my activity today.',
+    ];
+  }
+  if (tab === 'history') {
+    return [
+      'Show my activity today.',
+      'Show my completed workflows today.',
+      ...(role === 'admin' ? ["Show Priya's completed workflows."] : ['Find why PAY-SYN-1001 failed.']),
+    ];
+  }
+  if (role === 'viewer') {
+    return [
+      'Find why PAY-SYN-1001 failed.',
+      'Compare three laptops under ₹80,000.',
+      "Prepare a report using last month's data.",
+      'Find failed payments above ₹10,000.',
+      'Show my activity today.',
+    ];
+  }
+  return [
+    'Find why PAY-SYN-1001 failed.',
+    'Compare three laptops under ₹80,000.',
+    "Prepare a report using last month's data.",
+    'Create support tickets for failed payments without one in the last 7 days.',
+  ];
+}
 
 function tabFromPath(pathname: string): NavTab {
   if (pathname.startsWith('/app/products')) return 'products';
@@ -161,6 +214,7 @@ export function App() {
   const [clarification, setClarification] = useState<{ question: string; type?: string | null } | null>(null);
   const [bannerNotice, setBannerNotice] = useState<{ kind: 'info' | 'gate' | 'danger'; message: string } | null>(null);
   const intentInputRef = useRef<HTMLInputElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
   const attemptSeqRef = useRef(0);
   const txReqSeqRef = useRef(0);
   const runsReqSeqRef = useRef(0);
@@ -173,6 +227,7 @@ export function App() {
     }
     setPathname(nextPath);
     setMobileNav(false);
+    setAccountMenu(false);
     setInspectorOpen(false);
     if (!nextPath.startsWith('/app/transactions')) {
       setDetailOpen(false);
@@ -214,6 +269,18 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [session]);
+
+  // Collapse account menu on outside pointer click
+  useEffect(() => {
+    if (!accountMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [accountMenu]);
 
   const restoreSession = useCallback(async () => {
     setAuthChecking(true);
@@ -888,13 +955,16 @@ export function App() {
   }, [activeRun, activityFilters, activityPage, fetchRunsPage, intentBusy, runs]);
 
   function handleAuthenticated() {
+    setAccountMenu(false);
     void restoreSession().then(() => {
+      setAccountMenu(false);
       navigate(returnTo.startsWith('/app') ? returnTo : '/app/overview');
     });
   }
 
   function handleLogout() {
     attemptSeqRef.current += 1;
+    setAccountMenu(false);
     clearStoredSession();
     setSession(null);
     setOverview(null);
@@ -975,9 +1045,21 @@ export function App() {
   const tkList = tickets ?? [];
   const runList = runs ?? [];
   const compactConsole = activeTab !== 'overview';
+  const contextualSuggestions = getContextualSuggestions(activeTab, session.role, selectedTransaction);
+  const entityContextLabel = [
+    selectedTransaction ? selectedTransaction.reference : null,
+    selectedProductIds.length > 0 ? `${selectedProductIds.length} products` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const pendingCount = overview
+    ? Math.max(0, overview.total_transactions - overview.succeeded_transactions - overview.failed_transactions)
+    : 0;
+  const distTotal = Math.max(1, overview?.total_transactions || 1);
 
   return (
-    <div className={`shell ${collapsed ? 'collapsed' : ''}`}>
+    <div className={`shell shell-enter ${collapsed ? 'collapsed' : ''}`}>
       <div className={`scrim ${mobileNav ? 'open' : ''}`} onClick={() => setMobileNav(false)} />
 
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
@@ -1049,7 +1131,7 @@ export function App() {
             Intent <kbd className="pill">⌘K</kbd>
           </button>
 
-          <div className="account">
+          <div className="account" ref={accountMenuRef}>
             <button type="button" onClick={() => setAccountMenu((a) => !a)} aria-expanded={accountMenu}>
               <b>{session.name}</b>
               <small>
@@ -1076,11 +1158,7 @@ export function App() {
           <section className={`intent-console ${compactConsole ? 'compact' : ''}`}>
             <div className="inspector-head">
               <span className="eyebrow">Global intent</span>
-              <span className="context-chip">
-                {activeTab}
-                {selectedTransaction ? ` · ${selectedTransaction.reference}` : ''}
-                {selectedProductIds.length > 0 ? ` · ${selectedProductIds.length} products` : ''}
-              </span>
+              {entityContextLabel && <span className="context-chip">{entityContextLabel}</span>}
             </div>
 
             <form
@@ -1131,7 +1209,7 @@ export function App() {
 
             {(!compactConsole || consoleSuggestionsOpen) && (
               <div className="chips">
-                {SUGGESTIONS.map((s) => (
+                {contextualSuggestions.map((s) => (
                   <button key={s} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => void launchIntent(s)}>
                     {s}
                   </button>
@@ -1178,31 +1256,59 @@ export function App() {
                 <div className="metrics">
                   <div className="metric">
                     <span>Total transactions</span>
-                    <b>{overview ? overview.total_transactions.toLocaleString('en-IN') : '—'}</b>
+                    <b>{overview ? overview.total_transactions.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                   <div className="metric">
                     <span>Failed transactions</span>
-                    <b>
-                      {overview
-                        ? `${overview.failed_transactions.toLocaleString('en-IN')} (${overview.succeeded_rate_pct}% settled)`
-                        : '—'}
-                    </b>
+                    <b>{overview ? overview.failed_transactions.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                   <div className="metric">
                     <span>Failed without tickets</span>
-                    <b>{overview ? overview.failed_without_tickets.toLocaleString('en-IN') : '—'}</b>
+                    <b>{overview ? overview.failed_without_tickets.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                   <div className="metric">
                     <span>Open support tickets</span>
-                    <b>{overview ? overview.open_tickets.toLocaleString('en-IN') : '—'}</b>
+                    <b>{overview ? overview.open_tickets.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                 </div>
 
-                <div className="services overview-links">
+                {overview && overview.total_transactions > 0 && (
+                  <section className="overview-health" aria-label="Payment status distribution">
+                    <div className="overview-health-head">
+                      <span className="eyebrow">Payment status distribution</span>
+                      <strong>{overview.succeeded_rate_pct}% settlement rate</strong>
+                    </div>
+                    <div className="health-bar" role="img" aria-label={`${overview.succeeded_transactions} succeeded, ${overview.failed_transactions} failed, ${pendingCount} pending`}>
+                      <span
+                        className="seg-mint"
+                        style={{ width: `${(overview.succeeded_transactions / distTotal) * 100}%` }}
+                      />
+                      <span
+                        className="seg-fail"
+                        style={{ width: `${(overview.failed_transactions / distTotal) * 100}%` }}
+                      />
+                      {pendingCount > 0 && (
+                        <span
+                          className="seg-pending"
+                          style={{ width: `${(pendingCount / distTotal) * 100}%` }}
+                        />
+                      )}
+                    </div>
+                    <div className="health-legend">
+                      <span><i className="dot tone-mint" /> Succeeded: {overview.succeeded_transactions.toLocaleString('en-IN')}</span>
+                      <span><i className="dot tone-rose" /> Failed: {overview.failed_transactions.toLocaleString('en-IN')}</span>
+                      {pendingCount > 0 && (
+                        <span><i className="dot tone-amber" /> Pending: {pendingCount.toLocaleString('en-IN')}</span>
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                <div className="services overview-links compact-shortcuts">
                   <article>
                     <button type="button" onClick={() => void launchIntent('Show failed payments.')}>
                       <Wallet size={16} />
-                      <h3>Failed payments need attention</h3>
+                      <h3>Investigate failed payments</h3>
                       <p>Inspect failed transactions across the workspace.</p>
                     </button>
                   </article>
@@ -1210,14 +1316,14 @@ export function App() {
                     <button type="button" onClick={() => void launchIntent('Show open support tickets.')}>
                       <LifeBuoy size={16} />
                       <h3>Review open support tickets</h3>
-                      <p>Open the Support queue filtered to active cases.</p>
+                      <p>Open Support filtered to active cases.</p>
                     </button>
                   </article>
                   <article>
                     <button type="button" onClick={() => void launchIntent("Prepare a report using last month's data.")}>
                       <FileBarChart size={16} />
-                      <h3>Prepare last month’s report</h3>
-                      <p>Aggregate the previous calendar month and export CSV.</p>
+                      <h3>Prepare monthly report</h3>
+                      <p>Aggregate last month and export CSV.</p>
                     </button>
                   </article>
                   {session.role !== 'viewer' ? (
@@ -1232,15 +1338,15 @@ export function App() {
                       >
                         <Package size={16} />
                         <h3>Triage unresolved failures</h3>
-                        <p>Review exact-scope failed payments from the last 7 days.</p>
+                        <p>Review last 7 days needing tickets.</p>
                       </button>
                     </article>
                   ) : (
                     <article>
-                      <button type="button" onClick={() => navigate('/app/products')}>
+                      <button type="button" onClick={() => void launchIntent('Compare three laptops under ₹80,000.')}>
                         <Package size={16} />
-                        <h3>Products catalogue</h3>
-                        <p>Search and compare products side by side.</p>
+                        <h3>Compare catalogue products</h3>
+                        <p>Run budget comparison side by side.</p>
                       </button>
                     </article>
                   )}
@@ -1398,7 +1504,7 @@ export function App() {
               }}
             />
             <ul>
-              {SUGGESTIONS.filter((s) => !intentQuery || s.toLowerCase().includes(intentQuery.toLowerCase())).map(
+              {contextualSuggestions.filter((s) => !intentQuery || s.toLowerCase().includes(intentQuery.toLowerCase())).map(
                 (s, i) => (
                   <li key={s}>
                     <button

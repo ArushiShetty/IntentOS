@@ -23,7 +23,7 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
             Traditional interfaces scatter simple objectives across menus, pages, filters, and drawers. IntentOS computes
             and verifies the shortest valid route in one pass.
           </p>
-          <span className="viz-tag mono">Conceptual navigation topology</span>
+          <span className="viz-tag mono">Conceptual architecture model · not a live benchmark</span>
         </div>
       </div>
 
@@ -38,8 +38,8 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
           >
             <title id="conv-svg-title">Navigation convergence from multi-hop paths to one optimized route</title>
             <desc id="conv-svg-desc">
-              Illustrates three branching manual UI paths with intermediate steps converging into one permission-validated
-              shortest route leading to a verified outcome.
+              Illustrates three branching manual UI paths with intermediate steps converging into one authorized,
+              executed, and verified shortest route leading to a verified outcome.
             </desc>
 
             <defs>
@@ -59,21 +59,21 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
             <path
               className="conv-ghost-path"
               d="M 76 164 C 146 164, 152 54, 232 54 L 636 54 C 722 54, 756 164, 838 164"
-              stroke="#453C57"
+              stroke="#524668"
               strokeWidth="1.5"
               strokeDasharray="6 6"
             />
             <path
               className="conv-ghost-path"
               d="M 76 164 C 168 164, 184 108, 280 108 L 570 108 C 674 108, 728 164, 838 164"
-              stroke="#3A324B"
+              stroke="#453B59"
               strokeWidth="1.3"
               strokeDasharray="4 6"
             />
             <path
               className="conv-ghost-path"
               d="M 76 164 C 154 164, 168 268, 256 268 L 604 268 C 700 268, 742 164, 838 164"
-              stroke="#453C57"
+              stroke="#524668"
               strokeWidth="1.5"
               strokeDasharray="6 6"
             />
@@ -87,13 +87,16 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
               strokeLinecap="round"
             />
 
+            {/* Restrained traveling signal pulse along valid spine */}
+            <circle className="conv-pulse-dot" cx="76" cy="164" r="4.5" fill="#D8C9FF" />
+
             {/* Ghost intermediate waypoints — Upper manual route */}
             {GHOST_HOPS_TOP.map((hop, idx) => {
               const x = 226 + idx * 82;
               return (
                 <g key={hop} className="conv-node conv-ghost-node">
-                  <circle cx={x} cy={54} r="4.5" fill="#1B1525" stroke="#5A4E70" strokeWidth="1.2" />
-                  <text x={x} y={36} textAnchor="middle" fill="#8C82A0" fontSize="10.5" fontFamily="var(--mono)">
+                  <circle cx={x} cy={54} r="4.5" fill="#1B1525" stroke="#6B5E86" strokeWidth="1.2" />
+                  <text x={x} y={36} textAnchor="middle" fill="#A49AB5" fontSize="11" fontFamily="var(--mono)">
                     {hop}
                   </text>
                 </g>
@@ -102,8 +105,8 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
 
             {/* Ghost mid route label */}
             <g className="conv-node conv-ghost-node">
-              <circle cx="425" cy="108" r="4" fill="#1B1525" stroke="#514665" strokeWidth="1.2" />
-              <text x="425" y="94" textAnchor="middle" fill="#776D8A" fontSize="10" fontFamily="var(--mono)">
+              <circle cx="425" cy="108" r="4" fill="#1B1525" stroke="#62557A" strokeWidth="1.2" />
+              <text x="425" y="94" textAnchor="middle" fill="#9A8FAF" fontSize="10.5" fontFamily="var(--mono)">
                 Manual search · Modal · Pagination · Confirm
               </text>
             </g>
@@ -113,8 +116,8 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
               const x = 266 + idx * 112;
               return (
                 <g key={hop} className="conv-node conv-ghost-node">
-                  <circle cx={x} cy={268} r="4.5" fill="#1B1525" stroke="#5A4E70" strokeWidth="1.2" />
-                  <text x={x} y={292} textAnchor="middle" fill="#8C82A0" fontSize="10.5" fontFamily="var(--mono)">
+                  <circle cx={x} cy={268} r="4.5" fill="#1B1525" stroke="#6B5E86" strokeWidth="1.2" />
+                  <text x={x} y={292} textAnchor="middle" fill="#A49AB5" fontSize="11" fontFamily="var(--mono)">
                     {hop}
                   </text>
                 </g>
@@ -130,18 +133,25 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
               </text>
             </g>
 
-            {/* Optimized Route Milestones */}
+            {/* Optimized Route Milestones: Plan -> Authorize -> Execute */}
             <g className="conv-node conv-spine-node">
-              <rect x="266" y="146" width="144" height="36" rx="18" fill="#171225" stroke="#584780" strokeWidth="1.2" />
-              <text x="338" y="168" textAnchor="middle" fill="#D8C9FF" fontSize="11" fontFamily="var(--mono)">
-                01 · Authorize
+              <rect x="206" y="146" width="142" height="36" rx="18" fill="#171225" stroke="#5E4D8A" strokeWidth="1.2" />
+              <text x="277" y="168" textAnchor="middle" fill="#D8C9FF" fontSize="11" fontFamily="var(--mono)">
+                01 · Plan
               </text>
             </g>
 
             <g className="conv-node conv-spine-node">
-              <rect x="488" y="146" width="166" height="36" rx="18" fill="#171225" stroke="#6E57A6" strokeWidth="1.4" />
-              <text x="571" y="168" textAnchor="middle" fill="#F0EDF5" fontSize="11" fontFamily="var(--mono)">
-                02 · Shortest Plan
+              <rect x="386" y="146" width="152" height="36" rx="18" fill="#171225" stroke="#6E57A6" strokeWidth="1.3" />
+              <text x="462" y="168" textAnchor="middle" fill="#F0EDF5" fontSize="11" fontFamily="var(--mono)">
+                02 · Authorize
+              </text>
+            </g>
+
+            <g className="conv-node conv-spine-node">
+              <rect x="576" y="146" width="150" height="36" rx="18" fill="#171225" stroke="#7A62B5" strokeWidth="1.4" />
+              <text x="651" y="168" textAnchor="middle" fill="#F0EDF5" fontSize="11" fontFamily="var(--mono)">
+                03 · Execute
               </text>
             </g>
 
@@ -160,11 +170,11 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
         <div className="convergence-legend">
           <div>
             <span className="legend-swatch ghost" />
-            <span>Eliminated multi-hop detours (redundant menus, manual pagination, wrong service routes)</span>
+            <span>Manual multi-hop discovery paths (menus, filters, modals)</span>
           </div>
           <div>
             <span className="legend-swatch valid" />
-            <span>Shortest permissioned path selected by IntentOS planner and verified in state + UI</span>
+            <span>Shortest valid route: Plan → Authorize → Execute → Verify</span>
           </div>
         </div>
       </div>

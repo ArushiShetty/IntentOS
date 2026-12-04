@@ -1,12 +1,20 @@
 # IntentOS Extensibility Guide
 
-IntentOS is a domain-independent intent-native navigation and workflow engine. The four included domains (`products`, `transactions`, `tickets`, `reports`) are demonstration adapters built on top of the reusable core engine:
+IntentOS is a domain-independent intent-native navigation and workflow engine. The five included services (**Products**, **Payments**, **Support**, **Reports**, **Activity**) are working demonstration adapters built on top of the reusable core engine — IntentOS is not a payment-only dashboard, nor does it perform unverified arbitrary website scraping:
 
-- **Planner (`backend/app/planner.py`)**: Pure fact-state Dijkstra shortest-path solver (`plan_with_diagnostics`) over `Action(name, requires, adds, removes, roles, cost)`. It has zero hardcoded knowledge of payments, products, tickets, or reports.
-- **Service & Action Registry (`backend/app/registry.py`)**: Declaratively registers services (`ServiceDefinition` in `SERVICE_REGISTRY`) and typed capabilities (`ActionSpec` in `ACTION_SPECS`).
-- **Dispatcher (`frontend/src/lib/dispatcher.ts`)**: Maps abstract `ActionCategory` (`ui`, `data`, `business`) steps to real frontend route transitions, filters, selections, and state verification.
+- **Planner (`backend/app/planner.py`)**: Pure fact-state Dijkstra shortest-path solver (`plan_with_diagnostics`) with backward relevance pruning over `Action(name, requires, adds, removes, roles, cost)`. It has zero hardcoded knowledge of payments, products, tickets, reports, or activity logs.
+- **Service & Action Registry (`backend/app/registry.py`)**: Declaratively registers services (`ServiceDefinition` in `SERVICE_REGISTRY`) and typed capabilities (`ActionSpec` in `ACTION_SPECS`), capturing preconditions, effects, cost, allowed roles, approval requirements, verification rules, and UI/data/business categories.
+- **Executor & Dispatcher (`backend/app/executor.py`, `frontend/src/uiDispatcher.ts`)**: Executes server actions with bounded retries where idempotent, enforces exact-scope approvals, dispatches allowlisted typed UI commands (`UiActionCommand`), and verifies both database state and DOM UI acknowledgement (`/runs/{id}/ui-ack`).
 
-## How to Register a New Domain Service (Example: `it_incidents`)
+## Potential Conceptual Integrations (Not Implemented Services)
+
+Any external SaaS or organization system can plug into the same `SERVICE_REGISTRY` + `ACTION_SPECS` + `UiActionCommand` adapter contract:
+- **E-commerce:** Product catalogue filtering, cart assembly, and order fulfillment workflows.
+- **Education:** Student enrollment lookup, transcript generation, and academic advisor scheduling.
+- **IT operations:** Incident triage, alert correlation, and runbook escalation workflows.
+- **HR operations:** Employee directory queries, leave requests, and manager approval flows.
+
+## How to Register a New Domain Service (Illustrative Adapter: `it_incidents`)
 
 1. **Define the service adapter (`ServiceDefinition`)**:
    Register the service ID, route view, supported objectives, and action names in `SERVICE_REGISTRY`.

@@ -50,43 +50,61 @@ type NodeVisualState =
   | 'failed'
   | 'blocked'
   | 'skipped'
-  | 'pending';
+  | 'planned';
+
+function inferServiceDestination(stepName: string): string {
+  const s = stepName.toLowerCase();
+  if (s.includes('ticket') || s.includes('support')) return 'Support';
+  if (s.includes('product') || s.includes('comparison')) return 'Products';
+  if (s.includes('report')) return 'Reports';
+  if (s.includes('activity') || s.includes('history')) return 'Activity';
+  if (s.includes('transaction') || s.includes('payment') || s.includes('failures')) return 'Payments';
+  return 'IntentOS Engine';
+}
 
 function nodeStateForStep(
   stepName: string,
   requiresApproval: boolean,
   run: RunRecord | null,
   events: RunEvent[],
-): { state: NodeVisualState; label: string } {
+  lifecycle?: RunLifecycle,
+): { state: NodeVisualState; label: string; event: RunEvent | null } {
   const stepEvents = events.filter((e) => e.action === stepName);
-  const last = stepEvents[stepEvents.length - 1];
+  const last = stepEvents[stepEvents.length - 1] || null;
   if (last?.status === 'server_verified' || last?.status === 'ui_confirmed') {
-    return { state: 'completed', label: 'Completed' };
+    return { state: 'completed', label: 'Completed', event: last };
   }
   if (last?.status === 'failed') {
-    return { state: 'failed', label: 'Failed' };
+    return { state: 'failed', label: 'Failed', event: last };
   }
   if (last?.status === 'blocked') {
-    return { state: 'blocked', label: 'Blocked' };
+    return { state: 'blocked', label: 'Blocked', event: last };
+  }
+  if (run?.status === 'blocked') {
+    return { state: 'blocked', label: 'Blocked', event: last };
+  }
+  if (run?.status === 'failed') {
+    return { state: 'failed', label: 'Failed', event: last };
   }
   if (run?.status === 'planned' && requiresApproval) {
-    return { state: 'awaiting_approval', label: 'Awaiting approval' };
+    return { state: 'awaiting_approval', label: 'Awaiting approval', event: last };
   }
   if (run?.status === 'completed') {
-    return { state: 'completed', label: 'Completed' };
+    return { state: 'completed', label: 'Completed', event: last };
   }
-  if (run?.status === 'running') {
-    return { state: 'running', label: 'Running' };
+  if (run?.status === 'running' || lifecycle === 'executing') {
+    return { state: 'running', label: 'Running', event: last };
   }
-  return { state: 'pending', label: 'Pending' };
+  return { state: 'planned', label: 'Planned', event: last };
 }
 
 function NodeIcon({ state }: { state: NodeVisualState }) {
-  if (state === 'completed') return <CheckCircle2 size={13} aria-hidden="true" />;
-  if (state === 'failed' || state === 'blocked') return <XCircle size={13} aria-hidden="true" />;
-  if (state === 'awaiting_approval') return <ShieldAlert size={13} aria-hidden="true" />;
-  if (state === 'skipped') return <SkipForward size={13} aria-hidden="true" />;
-  return <Clock size={13} aria-hidden="true" />;
+  if (state === 'completed') return <CheckCircle2 size={14} aria-hidden="true" />;
+  if (state === 'failed' || state === 'blocked') return <XCircle size={14} aria-hidden="true" />;
+  if (state === 'awaiting_approval') return <ShieldAlert size={14} aria-hidden="true" />;
+  if (state === 'skipped') return <SkipForward size={14} aria-hidden="true" />;
+  if (state === 'running') return <Clock size={14} className="spin-slow" aria-hidden="true" />;
+  return <Clock size={14} aria-hidden="true" />;
 }
 
 export function Inspector({
@@ -501,36 +519,88 @@ export function Inspector({
           </div>
 
           {(steps.length > 0 || contextSkipped.length > 0) && (
-            <div className="flow" role="list">
-              {contextSkipped.map((sk) => (
-                <span key={`skip-${sk.action}`} className="flow-item" role="listitem" title={sk.reason}>
-                  <span className="node skipped">
-                    <SkipForward size={12} aria-hidden="true" /> {sk.action.replace(/_/g, ' ')} (skipped)
-                  </span>
-                </span>
+            <div className="flow workflow-graph" role="list" aria-label="Execution workflow graph">
+              {contextSkipped.map((sk, idx) => (
+                <div key={`skip-${sk.action}`} className="flow-item workflow-step-row" role="listitem">
+                  <span className="flow-index mono">S{idx + 1}</span>
+                  <div className="node skipped">
+                    <div className="node-main">
+                      <span className="node-title">
+                        <NodeIcon state="skipped" />
+                        <b>{sk.action.replace(/_/g, ' ')}</b>
+                      </span>
+                      <div className="node-badges">
+                        <span className="pill slate">{inferServiceDestination(sk.action)}</span>
+                        <span className="pill slate">Skipped by valid context</span>
+                      </div>
+                    </div>
+                    <details className="node-tech">
+                      <summary>Context decision</summary>
+                      <p>{sk.reason}</p>
+                    </details>
+                  </div>
+                </div>
               ))}
               {steps.map((s, i) => {
-                const { state, label: stLabel } = nodeStateForStep(s.name, s.requires_approval, run, events);
+                const { state, label: stLabel, event } = nodeStateForStep(
+                  s.name,
+                  s.requires_approval,
+                  run,
+                  events,
+                  lifecycle,
+                );
                 const visualCls =
                   state === 'completed'
                     ? 'done'
                     : state === 'running'
                       ? 'active'
-                      : state === 'failed' || state === 'blocked'
-                        ? 'blocked'
-                        : state === 'awaiting_approval'
-                          ? 'approval'
-                          : 'pending';
+                      : state === 'failed'
+                        ? 'failed'
+                        : state === 'blocked'
+                          ? 'blocked'
+                          : state === 'awaiting_approval'
+                            ? 'approval'
+                            : 'pending';
+                const statusPillCls =
+                  state === 'completed'
+                    ? 'mint'
+                    : state === 'running'
+                      ? 'iris'
+                      : state === 'awaiting_approval'
+                        ? 'amber'
+                        : state === 'failed' || state === 'blocked'
+                          ? 'rose'
+                          : 'slate';
+                const stepNum = String(i + 1).padStart(2, '0');
                 return (
-                  <span key={`${s.name}-${i}`} className="flow-item" role="listitem">
+                  <div key={`${s.name}-${i}`} className="flow-item workflow-step-row" role="listitem">
                     {(i > 0 || contextSkipped.length > 0) && (
-                      <i className={`flow-link ${visualCls === 'done' || visualCls === 'active' ? 'live' : ''}`} />
+                      <i
+                        className={`flow-link ${visualCls === 'done' || visualCls === 'active' ? 'live' : ''}`}
+                        aria-hidden="true"
+                      />
                     )}
-                    <span className={`node ${visualCls}`} title={`${stLabel}: ${s.verification} (cost ${s.cost})`}>
-                      <NodeIcon state={state} />
-                      {s.label || s.name.replace(/_/g, ' ')}
-                    </span>
-                  </span>
+                    <span className="flow-index mono">{stepNum}</span>
+                    <div className={`node ${visualCls}`}>
+                      <div className="node-main">
+                        <span className="node-title">
+                          <NodeIcon state={state} />
+                          <b>{s.label || s.name.replace(/_/g, ' ')}</b>
+                        </span>
+                        <div className="node-badges">
+                          <span className="pill">{inferServiceDestination(s.name)}</span>
+                          <span className={`pill ${statusPillCls}`}>{stLabel}</span>
+                        </div>
+                      </div>
+                      <details className="node-tech">
+                        <summary>Verification &amp; cost</summary>
+                        <p className="mono">
+                          action: {s.name} · cost {s.cost} · check: {s.verification}
+                          {event ? ` · ${eventStatusLabel(event.status)} at ${new Date(event.created_at).toLocaleTimeString()}` : ''}
+                        </p>
+                      </details>
+                    </div>
+                  </div>
                 );
               })}
             </div>

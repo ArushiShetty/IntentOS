@@ -14,15 +14,20 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from './api';
 import { clearStoredSession, getValidAccessToken, loadStoredSession } from './authSession';
-import { AuthGate } from './components/AuthGate';
 import { HistoryView } from './components/HistoryView';
 import { Inspector, type RunLifecycle } from './components/Inspector';
-import { LandingPage } from './components/LandingPage';
 import { ProductsView } from './components/ProductsView';
+
+const LandingPage = lazy(() =>
+  import('./components/LandingPage').then((m) => ({ default: m.LandingPage })),
+);
+const AuthGate = lazy(() =>
+  import('./components/AuthGate').then((m) => ({ default: m.AuthGate })),
+);
 import { ReportsView } from './components/ReportsView';
 import { TicketsView } from './components/TicketsView';
 import { TransactionsView } from './components/TransactionsView';
@@ -931,7 +936,11 @@ export function App() {
   }
 
   if (pathname === '/') {
-    return <LandingPage isSignedIn={Boolean(session)} onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<div className="landing" style={{ minHeight: '100vh', background: 'var(--canvas)' }} />}>
+        <LandingPage isSignedIn={Boolean(session)} onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
   if (pathname === '/login') {
@@ -946,7 +955,9 @@ export function App() {
             {authError}
           </div>
         )}
-        <AuthGate onAuthenticated={handleAuthenticated} onNavigateHome={() => navigate('/')} />
+        <Suspense fallback={<div className="login" style={{ minHeight: '100vh', background: 'var(--canvas)' }} />}>
+          <AuthGate onAuthenticated={handleAuthenticated} onNavigateHome={() => navigate('/')} />
+        </Suspense>
       </>
     );
   }

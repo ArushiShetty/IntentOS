@@ -104,18 +104,54 @@ def main() -> int:
             page.on('pageerror', lambda exc: console_errors.append(str(exc)))
             page.on('console', lambda msg: console_errors.append(msg.text) if msg.type == 'error' else None)
 
-            # Landing & Login screenshots (wait briefly for WebGL studio HDRI sculpture to settle)
+            # Landing & Login screenshots + Addendum editorial motion & cleanup checks
             page.goto(f'{FE_URL}/', wait_until='domcontentloaded')
             page.locator('section.hero').wait_for(state='visible', timeout=15000)
             page.locator('.sculpture-stage canvas').wait_for(state='visible', timeout=15000)
             page.wait_for_timeout(1600)
             page.screenshot(path=str(SHOT_DIR / '01_landing.png'))
 
+            # Verify Lenis active on public landing, anchor links work, interactive scenes work, and zero horizontal overflow on landing
+            has_lenis = page.evaluate('() => document.documentElement.classList.contains("lenis")')
+            assert has_lenis, 'Expected Lenis smooth scroll class active on landing route'
+            page.locator('header.landing-nav button:has-text("Services & Trust")').click()
+            page.locator('section#capabilities').wait_for(state='visible', timeout=10000)
+            page.locator('button.map-service-node:has-text("Activity")').click()
+            assert 'Activity Adapter' in page.locator('.service-map-detail').inner_text()
+            page.wait_for_timeout(450)
+            page.screenshot(path=str(SHOT_DIR / '11_landing_services_map.png'))
+
+            page.locator('section#problem').scroll_into_view_if_needed()
+            page.wait_for_timeout(450)
+            page.screenshot(path=str(SHOT_DIR / '12_landing_convergence.png'))
+
+            page.locator('section#how').scroll_into_view_if_needed()
+            page.locator('[data-engine-stage="2"] button').click()
+            page.wait_for_timeout(350)
+            assert 'authorize' in page.locator('.engine-graph-card').inner_text().lower()
+            page.screenshot(path=str(SHOT_DIR / '13_landing_engine.png'))
+
+            landing_overflow_mobile = False
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.wait_for_timeout(250)
+            landing_overflow_mobile = page.evaluate('() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 4')
+            assert not landing_overflow_mobile, 'Horizontal overflow on LandingPage at 390x844 mobile viewport'
+            page.screenshot(path=str(SHOT_DIR / '14_landing_mobile.png'))
+            page.set_viewport_size({'width': 1440, 'height': 900})
+
             page.goto(f'{FE_URL}/login', wait_until='domcontentloaded')
             page.locator('.login-card').wait_for(state='visible', timeout=15000)
             page.locator('.sculpture-stage canvas').wait_for(state='visible', timeout=15000)
-            page.wait_for_timeout(1400)
+            page.wait_for_timeout(1200)
+            has_lenis_login = page.evaluate('() => document.documentElement.classList.contains("lenis")')
+            assert not has_lenis_login, 'Lenis must be destroyed after leaving public landing route'
             page.screenshot(path=str(SHOT_DIR / '02_login.png'))
+            # Browser Back/Forward check
+            page.go_back()
+            page.wait_for_url(f'{FE_URL}/', timeout=10000)
+            page.go_forward()
+            page.wait_for_url(f'{FE_URL}/login', timeout=10000)
+            page.locator('.login-card').wait_for(state='visible', timeout=10000)
 
             api_requests: list[str] = []
             page.on(
@@ -343,6 +379,13 @@ def main() -> int:
             page.emulate_media(reduced_motion='reduce')
             page.goto(f'{FE_URL}/', wait_until='domcontentloaded')
             page.locator('section.hero').wait_for(state='visible', timeout=10000)
+            reduced_ok = page.evaluate('''() => {
+                const lenisActive = document.documentElement.classList.contains("lenis");
+                const ctaOp = getComputedStyle(document.querySelector("#final-cta-heading")).opacity;
+                const convOp = getComputedStyle(document.querySelector(".convergence-svg")).opacity;
+                return !lenisActive && ctaOp === "1" && convOp === "1";
+            }''')
+            assert reduced_ok, 'Reduced-motion mode must keep scenes visible and skip Lenis smooth scrolling'
             page.emulate_media(reduced_motion='no-preference')
             page.goto(f'{FE_URL}/app/overview', wait_until='domcontentloaded')
             page.locator('aside.sidebar').wait_for(state='visible', timeout=15000)

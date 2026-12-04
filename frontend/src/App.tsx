@@ -1387,7 +1387,10 @@ export function App() {
             )}
             <section className={`intent-console ${compactConsole ? 'compact' : ''} ${consoleStateClass}`.trim()}>
               <div className="inspector-head">
-                <span className="eyebrow">{compactConsole ? 'Intent Console' : 'Run a workflow'}</span>
+                <div className="intent-console-title">
+                  {compactConsole && <StudioOrbit lifecycle={lifecycle} />}
+                  <span className="eyebrow">{compactConsole ? 'Intent Console' : 'Run a workflow'}</span>
+                </div>
                 <span className="console-context-note mono" data-testid="console-context-indicator">
                   Context: {consoleContextLabel}
                 </span>

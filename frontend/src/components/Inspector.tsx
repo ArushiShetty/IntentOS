@@ -627,20 +627,20 @@ export function Inspector({
             </div>
           )}
 
-          <div className="inspector-grid">
-            <article>
-              <p className="eyebrow">Permission</p>
-              <p>
+          <dl className="workflow-verification" aria-label="Workflow verification">
+            <div>
+              <dt>Permission</dt>
+              <dd>
                 {perm
                   ? `${perm.role}: ${perm.allowed ? 'Authorized' : 'Denied'} — ${perm.reason}`
                   : run.plan.status === 'blocked_permission'
                     ? run.plan.reason || 'Denied by workspace role'
                     : 'Validated server-side against workspace membership'}
-              </p>
-            </article>
-            <article>
-              <p className="eyebrow">Approval</p>
-              <p>
+              </dd>
+            </div>
+            <div>
+              <dt>Approval</dt>
+              <dd>
                 {run.status === 'blocked'
                   ? 'Blocked before write execution'
                   : run.plan.requires_approval
@@ -652,11 +652,11 @@ export function Inspector({
                           ? 'Cancelled — no writes executed'
                           : 'Write scope gated by approval'
                     : 'Read-only path — human approval not required'}
-              </p>
-            </article>
-            <article>
-              <p className="eyebrow">UI verification</p>
-              <p>
+              </dd>
+            </div>
+            <div>
+              <dt>UI verification</dt>
+              <dd>
                 {run.status === 'blocked'
                   ? 'Not executed — denied before dispatch'
                   : run.status === 'cancelled'
@@ -672,11 +672,11 @@ export function Inspector({
                           : run.status === 'planned'
                             ? 'Pending — awaiting approval'
                             : 'Pending — awaiting UI verification'}
-              </p>
-            </article>
-            <article>
-              <p className="eyebrow">Server verification</p>
-              <p>
+              </dd>
+            </div>
+            <div>
+              <dt>Server verification</dt>
+              <dd>
                 {run.status === 'blocked'
                   ? 'Not executed — blocked by policy'
                   : run.status === 'cancelled'
@@ -690,9 +690,9 @@ export function Inspector({
                           : run.status === 'planned'
                             ? 'Pending — awaiting exact-scope approval'
                             : 'Pending — awaiting server verification'}
-              </p>
-            </article>
-          </div>
+              </dd>
+            </div>
+          </dl>
 
           {/* Level 3: Collapsible Technical Details */}
           <details className="inspector-tech">
@@ -730,8 +730,8 @@ export function Inspector({
               </dl>
 
               {eliminated.length > 0 && (
-                <div style={{ marginBottom: 10 }}>
-                  <p className="eyebrow" style={{ marginBottom: 4 }}>
+                <div className="workflow-eliminated">
+                  <p className="eyebrow">
                     Eliminated or skipped actions ({eliminated.length})
                   </p>
                   <ul className="eliminated-list">
@@ -745,17 +745,20 @@ export function Inspector({
               )}
 
               {events.length > 0 && (
-                <div className="timeline">
-                  {events.map((e) => (
-                    <div key={e.id}>
-                      <span className={`dot tone-${eventTone(e.status)}`} />
-                      <span>
-                        <b>{e.action.replace(/_/g, ' ')}</b> — {eventStatusLabel(e.status)}
+                <ol className="workflow-events" aria-label="Execution events">
+                  {[...events].sort((first, second) =>
+                    Date.parse(first.created_at) - Date.parse(second.created_at) || first.id - second.id
+                  ).map((event) => (
+                    <li key={event.id}>
+                      <span className={'dot tone-' + eventTone(event.status)} aria-hidden="true" />
+                      <span className="workflow-event-label">
+                        <b>{event.action.replace(/_/g, ' ')}</b>
+                        <span>{eventStatusLabel(event.status)}</span>
                       </span>
-                      <span className="mono">{new Date(e.created_at).toLocaleTimeString()}</span>
-                    </div>
+                      <time className="mono" dateTime={event.created_at}>{new Date(event.created_at).toLocaleTimeString()}</time>
+                    </li>
                   ))}
-                </div>
+                </ol>
               )}
             </div>
           </details>

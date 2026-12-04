@@ -240,7 +240,7 @@ export function TransactionsView({
         </div>
       )}
 
-      <div className={`service-split ${detailOpen && activeTx ? 'with-detail' : ''}`}>
+      <div className={`service-split payment-split ${detailOpen && activeTx ? 'with-detail' : ''}`}>
         <div className="service-main">
           <div className="table" data-testid="payments-results">
             <table>
@@ -335,9 +335,9 @@ export function TransactionsView({
         </div>
 
         {detailOpen && activeTx && (
-          <div className="detail-dock-wrap" onClick={() => onSelectTransaction(activeTx, false)}>
+          <div className="detail-dock-wrap payment-detail-wrap" onClick={() => onSelectTransaction(activeTx, false)}>
             <aside
-              className="detail-dock drawer"
+              className="detail-dock drawer payment-detail"
               role="dialog"
               aria-label="Transaction detail"
               data-testid="transaction-detail-panel"
@@ -360,10 +360,12 @@ export function TransactionsView({
                 </button>
               </div>
 
-              <h3>{formatAmount(activeTx.amount_minor, activeTx.currency)}</h3>
-              <span className={`pill ${activeTx.status === 'failed' ? 'rose' : activeTx.status === 'succeeded' ? 'mint' : 'amber'}`}>
-                {activeTx.status}
-              </span>
+              <div className="payment-detail-amount">
+                <h3>{formatAmount(activeTx.amount_minor, activeTx.currency)}</h3>
+                <span className={`pill ${activeTx.status === 'failed' ? 'rose' : activeTx.status === 'succeeded' ? 'mint' : 'amber'}`}>
+                  {activeTx.status}
+                </span>
+              </div>
               <p className="muted">
                 Merchant: {activeTx.customer_label} · {new Date(activeTx.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
               </p>
@@ -380,7 +382,7 @@ export function TransactionsView({
               )}
 
               {activeTx.ticket_id ? (
-                <div className="metric" data-testid="linked-ticket-box" style={{ display: 'grid', gap: 10 }}>
+                <div className="metric payment-linked-ticket" data-testid="linked-ticket-box">
                   <span className="eyebrow">Linked support case</span>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                     <span className={`pill ${activeTx.status === 'failed' ? 'rose' : activeTx.status === 'succeeded' ? 'mint' : 'amber'}`}>
@@ -429,7 +431,6 @@ export function TransactionsView({
               <button
                 type="button"
                 className="btn btn-ghost"
-                style={{ marginTop: 12 }}
                 onClick={() => onInvestigateWithIntent(activeTx)}
               >
                 Investigate in Intent Console

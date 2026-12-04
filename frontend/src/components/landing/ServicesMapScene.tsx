@@ -120,17 +120,24 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
       <div className="service-map-layout">
         <div className="service-map-stage">
           <svg className="service-map-svg" viewBox="0 0 640 380" fill="none" aria-hidden="true">
-            <circle cx={CENTER_X} cy={CENTER_Y} r="136" stroke="#221C30" strokeDasharray="3 6" />
-            <circle cx={CENTER_X} cy={CENTER_Y} r="84" stroke="#2B223C" />
-            {SERVICES.map((svc) => {
+            <circle cx={CENTER_X} cy={CENTER_Y} r="154" stroke="#1E182B" strokeWidth="1" />
+            <circle cx={CENTER_X} cy={CENTER_Y} r="136" stroke="#261F36" strokeDasharray="3 6" />
+            <circle cx={CENTER_X} cy={CENTER_Y} r="84" stroke="#2D2340" />
+            <line x1={CENTER_X} y1="18" x2={CENTER_X} y2="362" stroke="#1A1525" strokeWidth="1" />
+            <line x1="36" y1={CENTER_Y} x2="604" y2={CENTER_Y} stroke="#1A1525" strokeWidth="1" />
+            {SERVICES.map((svc, idx) => {
               const active = svc.id === activeService.id;
+              const dx = svc.x - CENTER_X;
+              const dy = svc.y - CENTER_Y;
+              const sweep = idx % 2 === 0 ? 1 : -1;
+              const cx1 = CENTER_X + dx * 0.34 - dy * 0.22 * sweep;
+              const cy1 = CENTER_Y + dy * 0.34 + dx * 0.16 * sweep;
+              const cx2 = CENTER_X + dx * 0.72 + dy * 0.12 * sweep;
+              const cy2 = CENTER_Y + dy * 0.72 - dx * 0.1 * sweep;
               return (
-                <line
+                <path
                   key={svc.id}
-                  x1={CENTER_X}
-                  y1={CENTER_Y}
-                  x2={svc.x}
-                  y2={svc.y}
+                  d={`M ${CENTER_X} ${CENTER_Y} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${svc.x} ${svc.y}`}
                   className={`service-tether ${active ? 'is-hot' : ''}`}
                 />
               );

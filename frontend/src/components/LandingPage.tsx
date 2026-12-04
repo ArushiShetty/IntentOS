@@ -105,11 +105,11 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     }
 
     const lenis = new Lenis({
-      duration: 0.72,
+      duration: 0.44,
       easing: (t) => 1 - Math.pow(1 - t, 3),
       smoothWheel: true,
-      wheelMultiplier: 0.95,
-      touchMultiplier: 1.05,
+      wheelMultiplier: 1.28,
+      touchMultiplier: 1.15,
     });
     lenisRef.current = lenis;
 
@@ -262,7 +262,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
       // Scene 4: Connected Services orbital tether draw on viewport entry
       if (servicesRef.current) {
-        const tethers = gsap.utils.toArray<SVGLineElement>('.service-tether', servicesRef.current);
+        const tethers = gsap.utils.toArray<SVGGeometryElement>('.service-tether', servicesRef.current);
         tethers.forEach((line) => {
           const len = line.getTotalLength();
           gsap.set(line, { strokeDasharray: len, strokeDashoffset: len });
@@ -337,7 +337,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     const target = document.getElementById(id);
     if (!target) return;
     if (lenisRef.current && !prefersReduced) {
-      lenisRef.current.scrollTo(target, { offset: -74, duration: 0.85 });
+      lenisRef.current.scrollTo(target, { offset: -74, duration: 0.56 });
     } else {
       target.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth' });
     }
@@ -345,7 +345,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
   const scrollToTop = () => {
     if (lenisRef.current && !prefersReduced) {
-      lenisRef.current.scrollTo(0, { duration: 0.75 });
+      lenisRef.current.scrollTo(0, { duration: 0.5 });
     } else {
       window.scrollTo({ top: 0, behavior: prefersReduced ? 'auto' : 'smooth' });
     }
@@ -398,6 +398,16 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       {/* Scene 1: Cinematic Hero */}
       <section ref={heroRef} className="hero">
         <div className="hero-ambient" aria-hidden="true" />
+        <svg className="hero-architecture" viewBox="0 0 1440 780" fill="none" aria-hidden="true">
+          <circle cx="1010" cy="390" r="240" stroke="#221A34" strokeWidth="1" />
+          <circle cx="1010" cy="390" r="356" stroke="#1D162B" strokeDasharray="3 7" strokeWidth="1" />
+          <circle cx="1010" cy="390" r="478" stroke="#181224" strokeWidth="1" />
+          <line x1="1010" y1="0" x2="1010" y2="780" stroke="#1B1528" strokeWidth="1" />
+          <line x1="360" y1="390" x2="1440" y2="390" stroke="#1B1528" strokeWidth="1" />
+          <path d="M 1010 390 L 660 64" stroke="#1D172D" strokeWidth="1" />
+          <path d="M 1010 390 L 1380 112" stroke="#1D172D" strokeWidth="1" />
+          <path d="M 1010 390 L 690 710" stroke="#1D172D" strokeWidth="1" />
+        </svg>
         <div className="hero-copy">
           <p className="eyebrow hero-stagger">Intent-native navigation</p>
           <h1>
@@ -405,7 +415,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
               <span className="hero-mask-span">The web,</span>
             </span>
             <span className="mask-clip">
-              <span className="hero-mask-span">on your terms.</span>
+              <span className="hero-mask-span hero-mask-accent">on your terms.</span>
             </span>
           </h1>
           <p className="tagline hero-stagger">Your goals. Not menus.</p>
@@ -465,6 +475,9 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         </div>
 
         <div className="hero-stage">
+          <span className="hero-watermark" aria-hidden="true">
+            INTENT
+          </span>
           <Suspense fallback={<div className="sculpture-stage" aria-hidden="true" />}>
             <OrbitalSculpture converge={converge} scrollProgressRef={heroScrollRef} />
           </Suspense>

@@ -16,6 +16,42 @@ const OrbitalSculpture = lazy(() =>
   import('../sculpture/OrbitalSculpture').then((m) => ({ default: m.OrbitalSculpture })),
 );
 
+interface HeroPreviewItem {
+  id: string;
+  label: string;
+  objective: string;
+  destination: string;
+  stepsSummary: string;
+  pathCount: string;
+}
+
+const HERO_PREVIEWS: HeroPreviewItem[] = [
+  {
+    id: 'payment',
+    label: 'Investigate payment',
+    objective: 'Why did PAY-SYN-1001 fail?',
+    destination: '/app/transactions',
+    stepsSummary: 'Fetch record → Check linked ticket → Focus detail',
+    pathCount: '4 verified steps',
+  },
+  {
+    id: 'products',
+    label: 'Compare laptops',
+    objective: 'Compare three laptops under ₹80,000.',
+    destination: '/app/products',
+    stepsSummary: 'Apply budget filter → Select 3 → Open matrix',
+    pathCount: '5 verified steps',
+  },
+  {
+    id: 'reports',
+    label: 'Monthly report',
+    objective: "Give October's reports",
+    destination: '/app/reports',
+    stepsSummary: 'Aggregate UTC month → Bind CSV → Focus report',
+    pathCount: '5 verified steps',
+  },
+];
+
 interface LandingPageProps {
   isSignedIn: boolean;
   onNavigate: (path: string) => void;
@@ -24,12 +60,15 @@ interface LandingPageProps {
 export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
   const [stuck, setStuck] = useState(false);
   const [converge, setConverge] = useState(false);
+  const [previewIdx, setPreviewIdx] = useState(0);
+  const [ctaActive, setCtaActive] = useState(false);
 
   const landingRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLElement>(null);
   const convergenceRef = useRef<HTMLElement>(null);
   const servicesRef = useRef<HTMLElement>(null);
   const finalCtaRef = useRef<HTMLElement>(null);
+  const navProgressRef = useRef<HTMLSpanElement>(null);
   const lenisRef = useRef<Lenis | null>(null);
   const stuckRef = useRef(false);
   const heroScrollRef = useRef(0);
@@ -37,19 +76,29 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
   const prefersReduced =
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const useNativeScroll =
+    prefersReduced ||
+    (typeof window !== 'undefined' &&
+      (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 860));
 
-  // Single unified RAF loop: Lenis smooth scroll on public landing route only
+  // Single unified RAF loop: Lenis smooth scroll on desktop fine-pointer, native scroll on mobile & reduced-motion
   useEffect(() => {
-    const syncStuck = (y: number) => {
+    const syncScrollUi = (y: number) => {
       const next = y > 10;
       if (next !== stuckRef.current) {
         stuckRef.current = next;
         setStuck(next);
       }
+      if (navProgressRef.current) {
+        const doc = document.documentElement;
+        const maxScroll = Math.max(1, doc.scrollHeight - window.innerHeight);
+        const ratio = Math.min(1, Math.max(0, y / maxScroll));
+        navProgressRef.current.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      }
     };
 
-    if (prefersReduced) {
-      const onNativeScroll = () => syncStuck(window.scrollY);
+    if (useNativeScroll) {
+      const onNativeScroll = () => syncScrollUi(window.scrollY);
       onNativeScroll();
       window.addEventListener('scroll', onNativeScroll, { passive: true });
       return () => window.removeEventListener('scroll', onNativeScroll);
@@ -65,10 +114,11 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     lenisRef.current = lenis;
 
     const onLenisScroll = ({ scroll }: { scroll: number }) => {
-      syncStuck(scroll);
+      syncScrollUi(scroll);
       ScrollTrigger.update();
     };
     lenis.on('scroll', onLenisScroll);
+    syncScrollUi(window.scrollY);
 
     const tick = (time: number) => {
       lenis.raf(time * 1000);
@@ -82,6 +132,21 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       lenis.destroy();
       lenisRef.current = null;
     };
+  }, [useNativeScroll]);
+
+  // Pause Scene 5 orbital CSS motif whenever offscreen
+  useEffect(() => {
+    const el = finalCtaRef.current;
+    if (!el || prefersReduced || typeof IntersectionObserver === 'undefined') {
+      setCtaActive(false);
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => setCtaActive(entry.isIntersecting),
+      { threshold: 0.1 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
   }, [prefersReduced]);
 
   // Scoped GSAP & ScrollTrigger choreography across all 5 scenes
@@ -174,6 +239,27 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         }
       }
 
+      // Scroll-triggered masked editorial heading reveals across Scenes 2-4
+      const maskedHeadings = gsap.utils.toArray<HTMLElement>('.masked-heading', landingRef.current);
+      maskedHeadings.forEach((heading) => {
+        const lines = heading.querySelectorAll('.mask-line');
+        if (lines.length === 0) return;
+        gsap.from(lines, {
+          y: 22,
+          opacity: 0,
+          duration: 0.65,
+          stagger: 0.08,
+          ease: 'power3.out',
+          force3D: true,
+          clearProps: 'transform,opacity',
+          scrollTrigger: {
+            trigger: heading,
+            start: 'top 84%',
+            once: true,
+          },
+        });
+      });
+
       // Scene 4: Connected Services orbital tether draw on viewport entry
       if (servicesRef.current) {
         const tethers = gsap.utils.toArray<SVGLineElement>('.service-tether', servicesRef.current);
@@ -238,6 +324,15 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     }
   };
 
+  const handlePreviewPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (prefersReduced || e.pointerType !== 'mouse') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(1)}px`);
+    e.currentTarget.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(1)}px`);
+  };
+
+  const activePreview = HERO_PREVIEWS[previewIdx] || HERO_PREVIEWS[0];
+
   const go = (id: string) => {
     const target = document.getElementById(id);
     if (!target) return;
@@ -297,6 +392,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
             Enter IntentOS
           </button>
         </nav>
+        <span ref={navProgressRef} className="landing-nav-progress" aria-hidden="true" />
       </header>
 
       {/* Scene 1: Cinematic Hero */}
@@ -333,6 +429,38 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
             <button type="button" className="btn btn-ghost" onClick={() => go('how')}>
               See how it works
             </button>
+          </div>
+
+          <div
+            className="hero-preview spotlight-surface hero-stagger"
+            onPointerMove={handlePreviewPointerMove}
+            data-testid="hero-intent-preview"
+          >
+            <div className="hero-preview-tabs" role="tablist" aria-label="Sample intent transformations">
+              {HERO_PREVIEWS.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={previewIdx === idx}
+                  className={previewIdx === idx ? 'is-active' : undefined}
+                  onClick={() => setPreviewIdx(idx)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="hero-preview-body" role="tabpanel">
+              <div className="hero-preview-prompt">
+                <span className="eyebrow">Objective</span>
+                <code>“{activePreview.objective}”</code>
+              </div>
+              <div className="hero-preview-route">
+                <span className="mono route-dest">{activePreview.destination}</span>
+                <span className="muted">{activePreview.stepsSummary}</span>
+                <span className="mono route-cost">{activePreview.pathCount}</span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -392,10 +520,34 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           </div>
 
           {/* Restrained architectural orbital line motif */}
-          <svg className="cta-motif" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+          <svg
+            className={`cta-motif ${ctaActive ? 'is-active' : ''}`}
+            viewBox="0 0 240 240"
+            fill="none"
+            aria-hidden="true"
+          >
             <circle cx="120" cy="120" r="88" stroke="#292234" strokeWidth="1" />
-            <ellipse cx="120" cy="120" rx="88" ry="34" transform="rotate(-24 120 120)" stroke="#5E4D8A" strokeWidth="1.2" />
-            <ellipse cx="120" cy="120" rx="88" ry="34" transform="rotate(28 120 120)" stroke="#B69AF7" strokeOpacity="0.65" strokeWidth="1.2" />
+            <ellipse
+              className="cta-motif-orbit-a"
+              cx="120"
+              cy="120"
+              rx="88"
+              ry="34"
+              transform="rotate(-24 120 120)"
+              stroke="#5E4D8A"
+              strokeWidth="1.2"
+            />
+            <ellipse
+              className="cta-motif-orbit-b"
+              cx="120"
+              cy="120"
+              rx="88"
+              ry="34"
+              transform="rotate(28 120 120)"
+              stroke="#B69AF7"
+              strokeOpacity="0.65"
+              strokeWidth="1.2"
+            />
             <circle cx="120" cy="120" r="5" fill="#D8C9FF" />
           </svg>
         </div>

@@ -172,7 +172,7 @@ export function HistoryView({
         )}
       </div>
 
-      <div className="table">
+      <div className="table" data-testid="activity-results">
         <table>
           <thead>
             <tr>
@@ -202,7 +202,7 @@ export function HistoryView({
                 const isManual = run.intent.objective.startsWith('manual_');
                 const actorDisplay = run.actor_name || run.actor_email || run.actor_id;
                 return (
-                  <tr key={run.id} className={expandedRunId === run.id ? 'selected' : undefined}>
+                  <tr key={run.id} data-testid={`activity-row-${run.id}`} className={expandedRunId === run.id ? 'selected' : undefined}>
                     <td className="mono">
                       {new Date(run.created_at).toLocaleString('en-GB', {
                         day: 'numeric',
@@ -270,7 +270,7 @@ export function HistoryView({
 
       {activeRun && (
         <div className="drawer-backdrop" onClick={() => setExpandedRunId(null)}>
-          <aside className="drawer" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Execution timeline">
+          <aside className="drawer" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Execution timeline" data-testid="run-timeline-drawer">
             <div className="inspector-head">
               <div>
                 <p className="eyebrow">{objectiveTitle(activeRun.intent.objective)}</p>

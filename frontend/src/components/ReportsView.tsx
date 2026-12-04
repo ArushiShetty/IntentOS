@@ -143,7 +143,7 @@ export function ReportsView({
 
   return (
     <>
-      <div className="page-head">
+      <div className="page-head" data-testid="report-heading">
         <p className="eyebrow">Reports</p>
         <h1>{heading}</h1>
         <p>

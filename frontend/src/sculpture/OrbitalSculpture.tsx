@@ -185,6 +185,7 @@ function Scene({
   scrollProgressRef?: MutableRefObject<number>;
 }) {
   const group = useRef<THREE.Group>(null);
+  const elapsedRef = useRef(0);
   const geometries = useMemo(
     () => ({
       outer: new THREE.TorusGeometry(1.06, 0.043, lowPower ? 16 : 22, lowPower ? 72 : 108),
@@ -228,10 +229,13 @@ function Scene({
     };
   }, [geometries, materials]);
 
-  useFrame((state, dt) => {
+  useFrame((_, dt) => {
     if (!group.current) return;
     const clampedDt = Math.min(dt, 0.05);
-    const t = reduced ? 0 : state.clock.elapsedTime;
+    if (!reduced) {
+      elapsedRef.current += clampedDt;
+    }
+    const t = reduced ? 0 : elapsedRef.current;
     const scrollShift = reduced ? 0 : (scrollProgressRef?.current || 0) * 0.42;
     const tx = pointerRef.current.y * 0.14 + Math.sin(t * 0.2) * 0.03 + scrollShift * 0.25;
     const ty = pointerRef.current.x * 0.18 + t * 0.048 + scrollShift;

@@ -92,7 +92,8 @@ export function TransactionsView({
 
   useEffect(() => {
     if (activeTx?.id && selectedRowRef.current) {
-      selectedRowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      selectedRowRef.current.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
     }
   }, [activeTx?.id]);
 
@@ -168,7 +169,7 @@ export function TransactionsView({
         <p>Search, investigate and manage workspace payments.</p>
       </div>
 
-      <div className="metrics">
+      <div className="metrics" data-testid="payments-metrics">
         <div className="metric">
           <span>Visible now</span>
           <b>{filtered.length}</b>
@@ -241,7 +242,7 @@ export function TransactionsView({
 
       <div className={`service-split ${detailOpen && activeTx ? 'with-detail' : ''}`}>
         <div className="service-main">
-          <div className="table">
+          <div className="table" data-testid="payments-results">
             <table>
               <thead>
                 <tr>

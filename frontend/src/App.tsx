@@ -32,6 +32,11 @@ import { ReportsView } from './components/ReportsView';
 import { TicketsView } from './components/TicketsView';
 import { TransactionsView } from './components/TransactionsView';
 import { objectiveTitle, runLabel, runTone } from './lib/status';
+import {
+  clearDestinationHighlights,
+  resolveDestinationSelectors,
+  scheduleDestinationFocus,
+} from './lib/destinationFocus';
 import type {
   ActivityFilters,
   IntentContext,
@@ -218,11 +223,48 @@ export function App() {
   const attemptSeqRef = useRef(0);
   const txReqSeqRef = useRef(0);
   const runsReqSeqRef = useRef(0);
+  const focusSeqRef = useRef(0);
+  const cancelFocusRef = useRef<(() => void) | null>(null);
+
+  const cancelPendingDestinationFocus = useCallback(() => {
+    focusSeqRef.current += 1;
+    cancelFocusRef.current?.();
+    cancelFocusRef.current = null;
+    clearDestinationHighlights();
+  }, []);
+
+  const triggerDestinationFocus = useCallback(
+    (
+      route: string,
+      input: Parameters<typeof resolveDestinationSelectors>[0],
+      attemptId?: number,
+    ) => {
+      const { selectors, highlightAllSelector } = resolveDestinationSelectors(input);
+      if (selectors.length === 0) return;
+      cancelPendingDestinationFocus();
+      const focusId = ++focusSeqRef.current;
+      cancelFocusRef.current = scheduleDestinationFocus(
+        {
+          id: focusId,
+          route,
+          selectors,
+          highlightAllSelector,
+        },
+        {
+          isCancelled: () =>
+            focusSeqRef.current !== focusId ||
+            (attemptId !== undefined && attemptSeqRef.current !== attemptId),
+        },
+      );
+    },
+    [cancelPendingDestinationFocus],
+  );
 
   const activeTab = useMemo(() => tabFromPath(pathname), [pathname]);
 
   const navigate = useCallback((nextPath: string) => {
     if (window.location.pathname !== nextPath) {
+      cancelPendingDestinationFocus();
       window.history.pushState({}, '', nextPath);
     }
     setPathname(nextPath);
@@ -236,13 +278,31 @@ export function App() {
       setSelectedTicketId(null);
     }
     setBannerNotice((prev) => (prev?.kind === 'info' ? null : prev));
-  }, []);
+  }, [cancelPendingDestinationFocus]);
+
+  const navigateFromUser = useCallback(
+    (nextPath: string) => {
+      attemptSeqRef.current += 1;
+      setIntentBusy(false);
+      cancelPendingDestinationFocus();
+      navigate(nextPath);
+    },
+    [cancelPendingDestinationFocus, navigate],
+  );
 
   useEffect(() => {
-    const onPop = () => setPathname(window.location.pathname || '/');
+    const onPop = () => {
+      attemptSeqRef.current += 1;
+      setIntentBusy(false);
+      cancelPendingDestinationFocus();
+      setPathname(window.location.pathname || '/');
+    };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      cancelFocusRef.current?.();
+    };
+  }, [cancelPendingDestinationFocus]);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K, /, Esc)
   useEffect(() => {
@@ -760,6 +820,17 @@ export function App() {
         if (exportAction && rep) {
           void api.downloadMonthlyCsv({ from: rep.date_from, to: rep.date_to });
         }
+        triggerDestinationFocus(
+          outcome.finalRoute,
+          {
+            objective: interpreted?.objective || run.intent.objective,
+            targetService: interpreted?.target_service || run.intent.target_service,
+            txReference: mergedTx?.reference || interpreted?.transaction_reference,
+            ticketIds: createdTickets.length > 0 ? createdTickets.map((t) => t.id) : linkedTicket ? [linkedTicket.id] : undefined,
+            selectedTicketId: linkedTicket?.id ?? null,
+          },
+          attemptId,
+        );
         if (outcome.confirmedActions.length > 0) {
           const ackRes = await api.acknowledgeUiActions(run.id, {
             confirmed_actions: outcome.confirmedActions,
@@ -787,6 +858,15 @@ export function App() {
           kind: 'info',
           message: `${mergedTx.reference} (${mergedTx.failure_code || mergedTx.status}) verified in Payments (0 extra steps needed).`,
         });
+        triggerDestinationFocus(
+          window.location.pathname,
+          {
+            objective: 'investigate_payment',
+            targetService: 'transactions',
+            txReference: mergedTx.reference,
+          },
+          attemptId,
+        );
       } else if (run.status === 'failed') {
         setLifecycle('failed');
       } else {
@@ -799,13 +879,14 @@ export function App() {
         void fetchRunsPage(activityPage, activityFilters);
       }
     },
-    [activityFilters, activityPage, detailOpen, dispatchHandlers, fetchRunsPage, pathname, refreshAfterWrite, runs, selectedTransaction?.id],
+    [activityFilters, activityPage, detailOpen, dispatchHandlers, fetchRunsPage, pathname, refreshAfterWrite, runs, selectedTransaction?.id, triggerDestinationFocus],
   );
 
   const launchIntent = useCallback(
     async (rawText: string) => {
       const trimmed = rawText.trim();
       if (!trimmed || intentBusy) return;
+      cancelPendingDestinationFocus();
       const attemptId = ++attemptSeqRef.current;
       setIntentQuery(trimmed);
       setIntentBusy(true);
@@ -987,6 +1068,9 @@ export function App() {
 
   function handleLogout() {
     attemptSeqRef.current += 1;
+    txReqSeqRef.current = 0;
+    runsReqSeqRef.current = 0;
+    cancelPendingDestinationFocus();
     setAccountMenu(false);
     clearStoredSession();
     setSession(null);
@@ -1007,6 +1091,8 @@ export function App() {
     setSelectedProductIds([]);
     setComparisonOpen(false);
     setReport(null);
+    setReportDateFrom('');
+    setReportDateTo('');
     setActiveRun(null);
     setActiveEvents([]);
     setActiveInterpreted(null);
@@ -1080,7 +1166,7 @@ export function App() {
       <div className={`scrim ${mobileNav ? 'open' : ''}`} onClick={() => setMobileNav(false)} />
 
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
-        <Logo compact={collapsed} onClick={() => navigate('/app/overview')} />
+        <Logo compact={collapsed} onClick={() => navigateFromUser('/app/overview')} />
         <div className="workspace-id">
           <span className="pill iris">IO</span>
           <span>
@@ -1097,7 +1183,7 @@ export function App() {
                 key={item.id}
                 type="button"
                 className={activeTab === item.id ? 'active' : ''}
-                onClick={() => navigate(item.path)}
+                onClick={() => navigateFromUser(item.path)}
               >
                 <Icon size={16} />
                 <span className="label">{item.label}</span>

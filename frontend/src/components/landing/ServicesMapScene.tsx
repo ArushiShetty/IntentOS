@@ -87,6 +87,13 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
   const activeService = SERVICES.find((s) => s.id === selectedId) || SERVICES[1];
   const ActiveIcon = activeService.icon;
 
+  const handleDetailPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== 'mouse') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(1)}px`);
+    e.currentTarget.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(1)}px`);
+  };
+
   return (
     <section
       ref={sectionRef}
@@ -168,7 +175,7 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
           })}
         </div>
 
-        <aside className="service-map-detail" aria-live="polite">
+        <aside className="service-map-detail spotlight-surface" aria-live="polite" onPointerMove={handleDetailPointerMove}>
           <div className="service-detail-head">
             <span className="pill iris">
               <ActiveIcon size={13} aria-hidden="true" /> {activeService.name}

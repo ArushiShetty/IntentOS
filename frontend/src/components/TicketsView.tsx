@@ -147,7 +147,7 @@ export function TicketsView({
 
       <div className={`service-split ${selectedTicket ? 'with-detail' : ''}`}>
         <div className="service-main">
-          <div className="table">
+          <div className="table" data-testid="support-results">
             <table>
               <thead>
                 <tr>

@@ -140,9 +140,9 @@ export function ProductsView({
       </div>
 
       {filtered.length === 0 ? (
-        <div className="empty">No products match the current category or budget constraints.</div>
+        <div className="empty" data-testid="products-empty">No products match the current category or budget constraints.</div>
       ) : (
-        <div className="product-grid">
+        <div className="product-grid" data-testid="products-grid">
           {filtered.map((p) => {
             const isSelected = selectedProductIds.includes(p.id);
             const availTone = p.availability === 'in_stock' ? 'mint' : p.availability === 'preorder' ? 'rose' : 'amber';

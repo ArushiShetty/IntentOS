@@ -82,6 +82,13 @@ export function IntentEngineScene({ sectionRef, activeStage: controlledStage, on
     onStageSelect?.(idx);
   };
 
+  const handleCardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(1)}px`);
+    e.currentTarget.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(1)}px`);
+  };
+
   // Isolate stage scroll updates inside IntentEngineScene so parent LandingPage never re-renders on scroll
   useGSAP(
     () => {
@@ -156,7 +163,7 @@ export function IntentEngineScene({ sectionRef, activeStage: controlledStage, on
         </div>
 
         <div className="engine-sticky">
-          <div className="engine-graph-card">
+          <div className="engine-graph-card spotlight-surface" onPointerMove={handleCardPointerMove}>
             <div className="engine-graph-top">
               <span className="eyebrow">Active stage · {stage.index} {stage.title}</span>
               <span className="pill iris">{stage.badge}</span>

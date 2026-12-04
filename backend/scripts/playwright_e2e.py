@@ -111,9 +111,14 @@ def main() -> int:
             page.wait_for_timeout(1600)
             page.screenshot(path=str(SHOT_DIR / '01_landing.png'))
 
-            # Verify Lenis active on public landing, anchor links work, interactive scenes work, and zero horizontal overflow on landing
+            # Verify Hero Intent Preview interactive tabs + scroll progress hairline + Lenis active on desktop landing
+            hero_preview = page.locator('[data-testid="hero-intent-preview"]')
+            hero_preview.wait_for(state='visible', timeout=10000)
+            hero_preview.locator('button[role="tab"]:has-text("Monthly report")').click()
+            assert "Give October's reports" in hero_preview.inner_text()
+            assert page.locator('.landing-nav-progress').count() == 1
             has_lenis = page.evaluate('() => document.documentElement.classList.contains("lenis")')
-            assert has_lenis, 'Expected Lenis smooth scroll class active on landing route'
+            assert has_lenis, 'Expected Lenis smooth scroll class active on desktop landing route'
             page.locator('header.landing-nav button:has-text("Services & Trust")').click()
             page.locator('section#capabilities').wait_for(state='visible', timeout=10000)
             page.locator('button.map-service-node:has-text("Activity")').click()
@@ -194,6 +199,11 @@ def main() -> int:
             row_1001 = page.locator('[data-testid="tx-row-PAY-SYN-1001"]')
             row_1001.wait_for(state='visible', timeout=10000)
             assert 'selected-row' in (row_1001.get_attribute('class') or '')
+            # Checkpoint 11: verify Payments destination focus applied cleanly inside viewport
+            page.wait_for_function(
+                "() => document.querySelector('[data-testid=\"transaction-detail-panel\"]')?.getAttribute('data-destination-focused') === 'true'",
+                timeout=5000,
+            )
             assert 'pagination paused' in page.locator('.pager').inner_text()
             assert page.locator('.pager button:has-text("Next")').is_disabled()
             assert not any('/auth/me' in r or '/tickets' in r for r in api_requests), f'Unexpected requests in Test A: {api_requests}'
@@ -359,9 +369,11 @@ def main() -> int:
             page.locator('.intent-console .alert-banner.info').wait_for(state='visible', timeout=10000)
             assert 'cancelled' in page.locator('.intent-console .alert-banner.info').inner_text().lower()
 
+            # Checkpoint 11: pending approval gate must NOT trigger destination focus away from approval dialog
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
             approve_btn = page.locator('[data-testid="approval-gate-panel"] button:has-text("Approve & Execute")')
             approve_btn.wait_for(state='visible', timeout=15000)
+            assert page.locator('[data-destination-focused="true"]').count() == 0, 'Pending approval gate must not focus away'
             approve_btn.click()
             page.wait_for_url(f'{FE_URL}/app/tickets', timeout=20000)
             page.locator('tr.highlighted-row').first.wait_for(state='visible', timeout=15000)
@@ -370,8 +382,13 @@ def main() -> int:
                 "() => !document.querySelector('form.global-intent-form button[type=\"submit\"]')?.textContent?.includes('Running')",
                 timeout=10000,
             )
+            # Support destination focus highlights created batch row inside viewport
+            page.wait_for_function(
+                "() => document.querySelector('tr.highlighted-row')?.getAttribute('data-destination-focused') === 'true'",
+                timeout=5000,
+            )
             page.screenshot(path=str(SHOT_DIR / '08_support_and_inspector.png'))
-            print('TEST_G: PASS (cancelled gate -> no writes, approved write -> verified -> navigated to Support)')
+            print('TEST_G: PASS (cancelled gate -> no writes, approved write -> verified -> navigated to Support + destination focus)')
 
             # Test H: Repeat same write request -> no-op without approval
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
@@ -455,14 +472,41 @@ def main() -> int:
                 return !lenisActive && ctaOp === "1" && convOp === "1";
             }''')
             assert reduced_ok, 'Reduced-motion mode must keep scenes visible and skip Lenis smooth scrolling'
-            page.emulate_media(reduced_motion='no-preference')
+            # Reduced-motion destination focus inside app + stale focus cancellation check
             page.goto(f'{FE_URL}/app/overview', wait_until='domcontentloaded')
             page.locator('aside.sidebar').wait_for(state='visible', timeout=30000)
+            _submit_global_intent(page, 'Find why PAY-SYN-1001 failed.')
+            page.wait_for_url(f'{FE_URL}/app/transactions', timeout=15000)
+            page.locator('[data-testid="transaction-detail-panel"]').wait_for(state='visible', timeout=10000)
+            page.wait_for_function(
+                "() => document.querySelector('[data-testid=\"transaction-detail-panel\"]')?.getAttribute('data-destination-focused') === 'true'",
+                timeout=5000,
+            )
+            page.keyboard.press('Escape')
+            # Stale focus cancellation: switch route immediately while launching a new intent
+            page.locator('input[aria-label="Global intent bar"]').fill("Give October's reports")
+            page.locator('form.global-intent-form button[type="submit"]').click()
+            page.click('nav.nav-list button:has-text("Overview")')
+            page.wait_for_url(f'{FE_URL}/app/overview', timeout=10000)
+            page.wait_for_timeout(500)
+            assert '/app/overview' in page.url
+            assert page.locator('[data-destination-focused="true"]').count() == 0, 'Route switch must cancel pending focus'
+            page.emulate_media(reduced_motion='no-preference')
             assert len(console_errors) == 0, f'Browser runtime/console errors detected: {console_errors}'
             print('TEST_VIEWPORT_RESPONSIVE_AND_REDUCED_MOTION: PASS')
 
-            # Test I: Viewer write denial + personal Activity attribution
+            # Test I: Sign-out clears session/cache & Viewer write denial + personal Activity attribution
             _logout_ui(page)
+            has_session = page.evaluate('() => Boolean(localStorage.getItem("intentos_session") || sessionStorage.getItem("intentos_session"))')
+            assert not has_session, 'Sign-out must clear stored session credentials'
+            page.goto(f'{FE_URL}/app/transactions', wait_until='domcontentloaded')
+            page.wait_for_url(f'{FE_URL}/login', timeout=10000)
+            # Invalid credentials rejected cleanly on /login
+            page.fill('#auth-email', 'operator@intentos.local')
+            page.fill('#auth-password', 'WrongPassword-999!')
+            page.click('button[type="submit"]')
+            page.locator('.auth-card .form-error, .login-card .form-error').wait_for(state='visible', timeout=10000)
+            assert '/login' in page.url
             _login_ui(page, 'viewer@intentos.local')
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
             page.locator('.intent-console .alert-banner.danger').wait_for(state='visible', timeout=15000)

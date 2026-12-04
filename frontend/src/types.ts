@@ -147,6 +147,7 @@ export interface StructuredIntent {
     | 'compare_products'
     | 'query_activity'
     | 'unsupported';
+  target_service?: string;
   target_entities: string[];
   transaction_id: string | null;
   transaction_reference: string | null;

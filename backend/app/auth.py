@@ -116,6 +116,7 @@ def _verify_supabase_token(token: str) -> tuple[str, str, str]:
                 algorithms=[alg],
                 audience='authenticated',
                 issuer=f'{supabase_url}/auth/v1',
+                leeway=30,
             )
             user_id = str(claims.get('sub') or '')
             if not user_id:

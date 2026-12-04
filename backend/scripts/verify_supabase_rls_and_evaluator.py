@@ -27,7 +27,7 @@ def _sign_in(client: httpx.Client, url: str, pub_key: str, email: str, password:
 def main() -> int:
     url = (os.getenv('SUPABASE_URL') or '').strip().rstrip('/')
     pub_key = (os.getenv('SUPABASE_PUBLISHABLE_KEY') or '').strip()
-    pw = os.getenv('DEMO_USER_PASSWORD', 'IntentOS-Demo-2026!')
+    pw = os.environ['DEMO_USER_PASSWORD']
     if not url or not pub_key:
         print('Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY', file=sys.stderr)
         return 1

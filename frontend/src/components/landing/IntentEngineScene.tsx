@@ -119,8 +119,8 @@ export function IntentEngineScene({ sectionRef, activeStage: controlledStage, on
         <div>
           <p className="eyebrow">02 · The intent engine</p>
           <h2 id="engine-heading" className="masked-heading">
-            <span className="mask-line">Deterministic execution,</span>
-            <span className="mask-line">from objective to proof.</span>
+            <span className="mask-clip"><span className="mask-line">Deterministic execution,</span></span>
+            <span className="mask-clip"><span className="mask-line">from objective to proof.</span></span>
           </h2>
         </div>
         <div className="scene-header-aside">

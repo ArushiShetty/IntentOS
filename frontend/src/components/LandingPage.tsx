@@ -74,12 +74,25 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
   const heroScrollRef = useRef(0);
   const magneticCtaRef = useRef<HTMLButtonElement>(null);
 
-  const prefersReduced =
-    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const useNativeScroll =
-    prefersReduced ||
-    (typeof window !== 'undefined' &&
-      (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 860));
+  const [prefersReduced, setPrefersReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [desktopPointer, setDesktopPointer] = useState(() => window.matchMedia('(min-width: 860px) and (pointer: fine)').matches);
+  const useNativeScroll = prefersReduced || !desktopPointer;
+
+  useEffect(() => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const desktop = window.matchMedia('(min-width: 860px) and (pointer: fine)');
+    const update = () => {
+      setPrefersReduced(reducedMotion.matches);
+      setDesktopPointer(desktop.matches);
+    };
+    reducedMotion.addEventListener('change', update);
+    desktop.addEventListener('change', update);
+    update();
+    return () => {
+      reducedMotion.removeEventListener('change', update);
+      desktop.removeEventListener('change', update);
+    };
+  }, []);
 
   // Single unified RAF loop: Lenis smooth scroll on desktop fine-pointer, native scroll on mobile & reduced-motion
   useEffect(() => {
@@ -105,11 +118,10 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     }
 
     const lenis = new Lenis({
-      duration: 0.44,
+      duration: 0.72,
       easing: (t) => 1 - Math.pow(1 - t, 3),
       smoothWheel: true,
-      wheelMultiplier: 1.28,
-      touchMultiplier: 1.15,
+      wheelMultiplier: 0.95,
     });
     lenisRef.current = lenis;
 
@@ -124,7 +136,6 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       lenis.raf(time * 1000);
     };
     gsap.ticker.add(tick);
-    gsap.ticker.lagSmoothing(0);
 
     return () => {
       lenis.off('scroll', onLenisScroll);
@@ -154,8 +165,6 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     () => {
       if (prefersReduced || !landingRef.current) return;
 
-      const mm = gsap.matchMedia();
-
       // Scene 1: Coordinated hero masked headline & supporting copy (overlapping timings, immediately interactive)
       gsap.from('.hero .hero-mask-span', {
         yPercent: 104,
@@ -167,14 +176,13 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       });
 
       gsap.from('.hero .hero-stagger', {
-        y: 14,
-        opacity: 0,
+        y: 10,
         duration: 0.45,
         stagger: 0.06,
         delay: 0.12,
         ease: 'power2.out',
         force3D: true,
-        clearProps: 'transform,opacity',
+        clearProps: 'transform',
       });
 
       // Single hero transform parallax synced with sculptural rotation
@@ -245,13 +253,12 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         const lines = heading.querySelectorAll('.mask-line');
         if (lines.length === 0) return;
         gsap.from(lines, {
-          y: 22,
-          opacity: 0,
+          yPercent: 105,
           duration: 0.65,
           stagger: 0.08,
           ease: 'power3.out',
           force3D: true,
-          clearProps: 'transform,opacity',
+          clearProps: 'transform',
           scrollTrigger: {
             trigger: heading,
             start: 'top 84%',
@@ -262,7 +269,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
       // Scene 4: Connected Services orbital tether draw on viewport entry
       if (servicesRef.current) {
-        const tethers = gsap.utils.toArray<SVGGeometryElement>('.service-tether', servicesRef.current);
+        const tethers = gsap.utils.toArray<SVGLineElement>('.service-tether', servicesRef.current);
         tethers.forEach((line) => {
           const len = line.getTotalLength();
           gsap.set(line, { strokeDasharray: len, strokeDashoffset: len });
@@ -298,12 +305,8 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         });
       }
 
-      return () => {
-        mm.revert();
-        ScrollTrigger.getAll().forEach((st) => st.kill());
-      };
     },
-    { scope: landingRef, dependencies: [prefersReduced] },
+    { scope: landingRef, dependencies: [prefersReduced], revertOnUpdate: true },
   );
 
   // Subtle magnetic CTA interaction (desktop mouse only, disabled under reduced motion)
@@ -337,17 +340,18 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     const target = document.getElementById(id);
     if (!target) return;
     if (lenisRef.current && !prefersReduced) {
-      lenisRef.current.scrollTo(target, { offset: -74, duration: 0.56 });
+      const headerHeight = landingRef.current?.querySelector('.landing-nav')?.getBoundingClientRect().height ?? 0;
+      lenisRef.current.scrollTo(target, { offset: -headerHeight, duration: 0.85 });
     } else {
-      target.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth' });
+      target.scrollIntoView({ behavior: useNativeScroll ? 'auto' : 'smooth' });
     }
   };
 
   const scrollToTop = () => {
     if (lenisRef.current && !prefersReduced) {
-      lenisRef.current.scrollTo(0, { duration: 0.5 });
+      lenisRef.current.scrollTo(0, { duration: 0.75 });
     } else {
-      window.scrollTo({ top: 0, behavior: prefersReduced ? 'auto' : 'smooth' });
+      window.scrollTo({ top: 0, behavior: useNativeScroll ? 'auto' : 'smooth' });
     }
   };
 
@@ -398,16 +402,6 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       {/* Scene 1: Cinematic Hero */}
       <section ref={heroRef} className="hero">
         <div className="hero-ambient" aria-hidden="true" />
-        <svg className="hero-architecture" viewBox="0 0 1440 780" fill="none" aria-hidden="true">
-          <circle cx="1010" cy="390" r="240" stroke="#221A34" strokeWidth="1" />
-          <circle cx="1010" cy="390" r="356" stroke="#1D162B" strokeDasharray="3 7" strokeWidth="1" />
-          <circle cx="1010" cy="390" r="478" stroke="#181224" strokeWidth="1" />
-          <line x1="1010" y1="0" x2="1010" y2="780" stroke="#1B1528" strokeWidth="1" />
-          <line x1="360" y1="390" x2="1440" y2="390" stroke="#1B1528" strokeWidth="1" />
-          <path d="M 1010 390 L 660 64" stroke="#1D172D" strokeWidth="1" />
-          <path d="M 1010 390 L 1380 112" stroke="#1D172D" strokeWidth="1" />
-          <path d="M 1010 390 L 690 710" stroke="#1D172D" strokeWidth="1" />
-        </svg>
         <div className="hero-copy">
           <p className="eyebrow hero-stagger">Intent-native navigation</p>
           <h1>
@@ -415,7 +409,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
               <span className="hero-mask-span">The web,</span>
             </span>
             <span className="mask-clip">
-              <span className="hero-mask-span hero-mask-accent">on your terms.</span>
+              <span className="hero-mask-span">on your terms.</span>
             </span>
           </h1>
           <p className="tagline hero-stagger">Your goals. Not menus.</p>
@@ -475,9 +469,6 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         </div>
 
         <div className="hero-stage">
-          <span className="hero-watermark" aria-hidden="true">
-            INTENT
-          </span>
           <Suspense fallback={<div className="sculpture-stage" aria-hidden="true" />}>
             <OrbitalSculpture converge={converge} scrollProgressRef={heroScrollRef} />
           </Suspense>
@@ -566,8 +557,8 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         </div>
       </section>
 
-      <footer className="site-footer">
-        <div>
+      <footer className="site-footer" data-testid="site-footer">
+        <div className="footer-brand">
           <Logo />
           <p className="tagline-foot">Your goals. Not menus.</p>
           <p>
@@ -577,24 +568,14 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         </div>
         <nav aria-label="Footer product links">
           <p className="eyebrow">Product</p>
-          <button type="button" onClick={() => go('problem')}>
-            Convergence
-          </button>
-          <button type="button" onClick={() => go('how')}>
-            How it works
-          </button>
-          <button type="button" onClick={() => go('capabilities')}>
-            Services &amp; Trust
-          </button>
+          <a href="#problem">Convergence</a>
+          <a href="#how">How it works</a>
+          <a href="#capabilities">Services &amp; Trust</a>
         </nav>
         <nav aria-label="Footer workspace links">
           <p className="eyebrow">Workspace</p>
-          <button type="button" onClick={() => onNavigate('/login')}>
-            Sign in
-          </button>
-          <button type="button" onClick={() => onNavigate(isSignedIn ? '/app/overview' : '/login')}>
-            Enter IntentOS
-          </button>
+          <a href="/login">Sign in</a>
+          <a href={isSignedIn ? '/app/overview' : '/login'}>Enter IntentOS</a>
         </nav>
       </footer>
     </div>

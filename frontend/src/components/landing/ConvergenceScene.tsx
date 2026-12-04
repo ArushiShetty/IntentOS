@@ -14,8 +14,8 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
         <div>
           <p className="eyebrow">01 · Navigation convergence</p>
           <h2 id="convergence-heading" className="masked-heading">
-            <span className="mask-line">The web makes you</span>
-            <span className="mask-line">find your way.</span>
+            <span className="mask-clip"><span className="mask-line">The web makes you</span></span>
+            <span className="mask-clip"><span className="mask-line">find your way.</span></span>
           </h2>
         </div>
         <div className="scene-header-aside">

@@ -137,6 +137,7 @@ export function dispatchUiActions(
       }
       case 'SET_PRODUCT_FILTERS': {
         handlers.setProductFilters({
+          search: '',
           category: typeof p.category === 'string' ? p.category : 'all',
           maxPriceInr: typeof p.max_price_minor === 'number' ? String(Math.round(p.max_price_minor / 100)) : '',
           sortBy: (p.sort_by as ProductFilters['sortBy']) || 'price_asc',

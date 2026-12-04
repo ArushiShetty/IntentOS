@@ -341,6 +341,7 @@ export function TransactionsView({
               role="dialog"
               aria-label="Transaction detail"
               data-testid="transaction-detail-panel"
+              data-record-reference={activeTx.reference}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="inspector-head">

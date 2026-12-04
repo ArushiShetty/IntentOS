@@ -22,7 +22,7 @@ load_dotenv(ROOT / 'backend' / '.env')
 def _get_operator_jwt() -> str:
     sb_url = os.environ['SUPABASE_URL'].rstrip('/')
     anon = os.environ['SUPABASE_PUBLISHABLE_KEY']
-    pw = os.getenv('DEMO_USER_PASSWORD') or 'IntentOS-Demo-2026!'
+    pw = os.environ['DEMO_USER_PASSWORD']
     resp = httpx.post(
         f'{sb_url}/auth/v1/token?grant_type=password',
         headers={'apikey': anon, 'Content-Type': 'application/json'},

@@ -272,6 +272,7 @@ export function TicketsView({
               aria-label="Support ticket detail"
               onClick={(e) => e.stopPropagation()}
               data-testid="ticket-detail-panel"
+              data-record-id={selectedTicket.id}
             >
               <div className="inspector-head">
                 <div>

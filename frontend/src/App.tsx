@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { flushSync } from 'react-dom';
+
 import { api } from './api';
 import { clearStoredSession, getValidAccessToken, loadStoredSession } from './authSession';
 import { HistoryView } from './components/HistoryView';
@@ -34,6 +36,7 @@ import { TransactionsView } from './components/TransactionsView';
 import { objectiveTitle, runLabel, runTone } from './lib/status';
 import {
   clearDestinationHighlights,
+  findRenderedDestination,
   resolveDestinationSelectors,
   scheduleDestinationFocus,
 } from './lib/destinationFocus';
@@ -149,6 +152,8 @@ export function App() {
   const [txTotalCount, setTxTotalCount] = useState<number | null>(null);
   const [txLoading, setTxLoading] = useState(false);
   const [txError, setTxError] = useState<string | null>(null);
+  const [serviceError, setServiceError] = useState<{ tab: NavTab; message: string } | null>(null);
+  const [reloadService, setReloadService] = useState(0);
   const [products, setProducts] = useState<Product[] | null>(null);
   const [tickets, setTickets] = useState<Ticket[] | null>(null);
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
@@ -223,6 +228,9 @@ export function App() {
   const attemptSeqRef = useRef(0);
   const txReqSeqRef = useRef(0);
   const runsReqSeqRef = useRef(0);
+  const ticketsReqSeqRef = useRef(0);
+  const productsReqSeqRef = useRef(0);
+  const catalogueLoadedRef = useRef(false);
   const focusSeqRef = useRef(0);
   const cancelFocusRef = useRef<(() => void) | null>(null);
 
@@ -266,9 +274,11 @@ export function App() {
     if (window.location.pathname !== nextPath) {
       cancelPendingDestinationFocus();
       window.history.pushState({}, '', nextPath);
+      window.scrollTo({ top: 0, behavior: 'instant' });
     }
     setPathname(nextPath);
     setMobileNav(false);
+    setServiceError(null);
     setAccountMenu(false);
     setInspectorOpen(false);
     if (!nextPath.startsWith('/app/transactions')) {
@@ -386,6 +396,7 @@ export function App() {
       tasks.push(api.getOverview(180).then((r) => setOverview(r)));
     }
     if (tab === 'transactions' && transactions === null && txReqSeqRef.current === 0) {
+      const requestId = ++txReqSeqRef.current;
       setTxLoading(true);
       const minMinor = transactionFilters.minAmountInr?.trim()
         ? Math.round(Number(transactionFilters.minAmountInr) * 100)
@@ -402,25 +413,47 @@ export function App() {
             to: transactionFilters.dateTo || undefined,
           })
           .then((r) => {
+            if (txReqSeqRef.current !== requestId) return;
             setTransactions(r.items);
             setTxTotalCount(r.total_count ?? r.items.length);
           })
-          .finally(() => setTxLoading(false)),
+          .catch((error: Error) => {
+            if (txReqSeqRef.current === requestId) setTxError(error.message);
+            throw error;
+          })
+          .finally(() => {
+            if (txReqSeqRef.current === requestId) setTxLoading(false);
+          }),
       );
     }
-    if (tab === 'products' && products === null) {
-      tasks.push(api.listProducts(undefined, { limit: 50 }).then((r) => setProducts(r.items)));
+    if (tab === 'products' && !catalogueLoadedRef.current) {
+      const requestId = ++productsReqSeqRef.current;
+      tasks.push(api.listProducts(undefined, { limit: 50 }).then((result) => {
+        if (productsReqSeqRef.current !== requestId) return;
+        catalogueLoadedRef.current = true;
+        const catalogueIds = new Set(result.items.map((product) => product.id));
+        setProducts((previous) => [
+          ...result.items,
+          ...(previous || []).filter((product) => !catalogueIds.has(product.id)),
+        ]);
+      }));
     }
     if (tab === 'tickets' && tickets === null) {
+      const requestId = ++ticketsReqSeqRef.current;
       setTkLoading(true);
       tasks.push(
         api
           .listTickets(undefined, { limit: 50, offset: ticketPage * 50 })
-          .then((r) => setTickets(r.items))
-          .finally(() => setTkLoading(false)),
+          .then((r) => {
+            if (ticketsReqSeqRef.current === requestId) setTickets(r.items);
+          })
+          .finally(() => {
+            if (ticketsReqSeqRef.current === requestId) setTkLoading(false);
+          }),
       );
     }
     if ((tab === 'overview' || tab === 'history') && runs === null) {
+      const requestId = ++runsReqSeqRef.current;
       setActivityLoading(true);
       const effScope = session.role === 'admin' ? activityFilters.scope : 'self';
       tasks.push(
@@ -435,10 +468,13 @@ export function App() {
             search: activityFilters.search.trim() || undefined,
           })
           .then((r) => {
+            if (runsReqSeqRef.current !== requestId) return;
             setRuns(r.items);
             setActivityTotalCount(r.total_count ?? r.items.length);
           })
-          .finally(() => setActivityLoading(false)),
+          .finally(() => {
+            if (runsReqSeqRef.current === requestId) setActivityLoading(false);
+          }),
       );
     }
     if (tab === 'history' && session.role === 'admin' && workspaceMembers.length === 0) {
@@ -451,10 +487,12 @@ export function App() {
           clearStoredSession();
           setSession(null);
           navigate('/login');
+        } else if (tab !== 'transactions' && window.location.pathname === pathname) {
+          setServiceError({ tab, message: err instanceof Error ? err.message : 'Unable to load workspace data.' });
         }
       });
     }
-  }, [session, pathname, overview, transactions, products, tickets, runs, navigate]);
+  }, [session, pathname, overview, transactions, products, tickets, runs, navigate, reloadService]);
 
   const refreshAfterWrite = useCallback(async () => {
     const tasks: Promise<unknown>[] = [];
@@ -598,7 +636,9 @@ export function App() {
   const fetchTicketsPage = useCallback(
     async (page: number, nextStatus: 'all' | 'open' | 'resolved', nextSearch: string) => {
       if (!session) return;
+      const requestId = ++ticketsReqSeqRef.current;
       setTkLoading(true);
+      setServiceError(null);
       try {
         const res = await api.listTickets(undefined, {
           limit: 50,
@@ -606,9 +646,13 @@ export function App() {
           status: nextStatus !== 'all' ? nextStatus : undefined,
           search: nextSearch.trim() || undefined,
         });
-        setTickets(res.items);
+        if (ticketsReqSeqRef.current === requestId) setTickets(res.items);
+      } catch (error: unknown) {
+        if (ticketsReqSeqRef.current === requestId) {
+          setServiceError({ tab: 'tickets', message: error instanceof Error ? error.message : 'Unable to load tickets.' });
+        }
       } finally {
-        setTkLoading(false);
+        if (ticketsReqSeqRef.current === requestId) setTkLoading(false);
       }
     },
     [session],
@@ -646,6 +690,7 @@ export function App() {
       if (!session) return;
       const reqId = ++runsReqSeqRef.current;
       setActivityLoading(true);
+      setServiceError(null);
       const effScope = session.role === 'admin' ? nextFilters.scope : 'self';
       let toIso: string | undefined;
       if (nextFilters.dateTo) {
@@ -668,6 +713,10 @@ export function App() {
         if (runsReqSeqRef.current !== reqId) return;
         setRuns(res.items);
         setActivityTotalCount(res.total_count ?? res.items.length);
+      } catch (error: unknown) {
+        if (runsReqSeqRef.current === reqId) {
+          setServiceError({ tab: 'history', message: error instanceof Error ? error.message : 'Unable to load activity.' });
+        }
       } finally {
         if (runsReqSeqRef.current === reqId) {
           setActivityLoading(false);
@@ -728,10 +777,17 @@ export function App() {
   );
 
   const applyCompletedRun = useCallback(
-    async (run: RunRecord, events: RunEvent[], interpreted: StructuredIntent | null, attemptId?: number) => {
-      if (attemptId !== undefined && attemptSeqRef.current !== attemptId) return;
+    async (run: RunRecord, events: RunEvent[], interpreted: StructuredIntent | null, attemptId: number) => {
+      if (attemptSeqRef.current !== attemptId) return;
       setActiveRun(run);
       setActiveEvents(events);
+      if (run.status !== 'completed') {
+        setLifecycle('failed');
+        setBannerNotice({ kind: 'danger', message: 'Workflow did not complete. Review the execution details.' });
+        setInspectorOpen(true);
+        return;
+      }
+      const objective = interpreted?.objective || run.intent.objective;
       const uiActions = (run.result?.ui_actions || []) as UiActionCommand[];
       const rawTx = (run.result?.transaction || null) as Transaction | null;
       const relatedTicket = run.result?.related_ticket as Record<string, unknown> | null | undefined;
@@ -750,47 +806,76 @@ export function App() {
       const filteredTickets = (run.result?.tickets || null) as Ticket[] | null;
       const createdTickets = (run.result?.created_tickets || []) as Ticket[];
       const linkedTicket = (run.result?.related_ticket || null) as Ticket | null;
+      const resolvedTicket = (run.result?.ticket || null) as Ticket | null;
       const activityRunsResult = (run.result?.activity_runs || null) as RunRecord[] | null;
       const activityTotalResult = typeof run.result?.activity_total === 'number' ? run.result.activity_total : null;
 
-      if (createdTickets.length > 0) {
-        setLastCreatedTicketIds(createdTickets.map((t) => t.id));
-        setTickets((prev) => {
-          const existingIds = new Set((prev || []).map((t) => t.id));
-          const fresh = createdTickets.filter((t) => !existingIds.has(t.id));
-          return [...fresh, ...(prev || [])];
-        });
-      }
-
-      if (interpreted?.objective === 'filter_payments') {
-        if (Array.isArray(filteredTxs)) {
-          setTransactions(filteredTxs);
-          setTxTotalCount(filteredTxs.length);
-          setTxPage(0);
+      // Commit the route, filters and server-provided results together before inspecting the DOM.
+      const outcome = flushSync(() => {
+        if (createdTickets.length > 0 || filteredTickets || resolvedTicket) {
+          ticketsReqSeqRef.current += 1;
+          setTkLoading(false);
+          setTicketPage(0);
         }
-        setSelectedTransaction(null);
-        setDetailOpen(false);
-        setActiveIntentFilters({
-          ...(interpreted.filters || {}),
-          ...(interpreted.time_range_days ? { time_range_days: interpreted.time_range_days } : {}),
-        });
-      } else if (interpreted?.objective === 'list_tickets' && Array.isArray(filteredTickets)) {
-        setTickets(filteredTickets);
-        setTicketPage(0);
-      } else if (interpreted?.objective === 'open_linked_ticket' && Array.isArray(filteredTickets)) {
-        setTickets(filteredTickets);
-        setTicketPage(0);
-        if (linkedTicket) setSelectedTicketId(linkedTicket.id);
-      } else if (interpreted?.objective === 'triage_failed_payments' && createdTickets.length > 0) {
-        setActiveIntentFilters({});
-      } else if (interpreted?.objective === 'query_activity' && Array.isArray(activityRunsResult)) {
-        setRuns(activityRunsResult);
-        setActivityTotalCount(activityTotalResult ?? activityRunsResult.length);
-        setActivityPage(0);
-      }
+        if (createdTickets.length > 0) {
+          setLastCreatedTicketIds(createdTickets.map((t) => t.id));
+          setTickets((prev) => {
+            const existingIds = new Set((prev || []).map((t) => t.id));
+            const fresh = createdTickets.filter((t) => !existingIds.has(t.id));
+            return [...fresh, ...(prev || [])];
+          });
+        }
 
-      if (uiActions.length > 0) {
-        const outcome = dispatchUiActions(
+        if (objective === 'filter_payments') {
+          if (Array.isArray(filteredTxs)) {
+            txReqSeqRef.current += 1;
+            setTxLoading(false);
+            setTxError(null);
+            setTransactions(filteredTxs);
+            setTxTotalCount(filteredTxs.length);
+            setTxPage(0);
+          }
+          setSelectedTransaction(null);
+          setDetailOpen(false);
+          setActiveIntentFilters({
+            ...(interpreted?.filters || {}),
+            ...(interpreted?.time_range_days ? { time_range_days: interpreted.time_range_days } : {}),
+          });
+        } else if (objective === 'list_tickets' && Array.isArray(filteredTickets)) {
+          setTickets(filteredTickets);
+          setTicketPage(0);
+        } else if (objective === 'open_linked_ticket' && Array.isArray(filteredTickets)) {
+          setTickets(filteredTickets);
+          setTicketPage(0);
+          if (linkedTicket) setSelectedTicketId(linkedTicket.id);
+        } else if (objective === 'triage_failed_payments' && createdTickets.length > 0) {
+          setActiveIntentFilters({});
+        } else if (objective === 'query_activity' && Array.isArray(activityRunsResult)) {
+          runsReqSeqRef.current += 1;
+          setActivityLoading(false);
+          setRuns(activityRunsResult);
+          setActivityTotalCount(activityTotalResult ?? activityRunsResult.length);
+          setActivityPage(0);
+        }
+
+        if (objective === 'investigate_payment' && mergedTx) {
+          txReqSeqRef.current += 1;
+          setTxLoading(false);
+          setTxError(null);
+        }
+        if (resolvedTicket) {
+          setTickets((previous) => [resolvedTicket, ...(previous || []).filter((ticket) => ticket.id !== resolvedTicket.id)]);
+        }
+        if (comparison?.products) {
+          const results = comparison.products;
+          const resultIds = new Set(results.map((product) => product.id));
+          setProducts((previous) => [
+            ...results,
+            ...(previous || []).filter((item) => !resultIds.has(item.id)),
+          ]);
+        }
+        if (uiActions.length === 0) return null;
+        return dispatchUiActions(
           uiActions,
           { fetchedTx: mergedTx, comparedProducts: comparison?.products, report: rep },
           pathname,
@@ -798,39 +883,28 @@ export function App() {
           detailOpen,
           dispatchHandlers,
         );
-        // Verify rendered route & destination state actually synchronized before sending UI acknowledgement
-        await new Promise((resolve) => window.setTimeout(resolve, 40));
-        if (attemptId !== undefined && attemptSeqRef.current !== attemptId) return;
+      });
+
+      if (outcome) {
+        const ticketSelection = uiActions.find((action) => action.type === 'SELECT_TICKETS')?.params;
+        const selectedTicket = typeof ticketSelection?.selected_ticket_id === 'string' ? ticketSelection.selected_ticket_id : null;
+        const ticketIds = Array.isArray(ticketSelection?.ticket_ids)
+          ? ticketSelection.ticket_ids.filter((id): id is string => typeof id === 'string')
+          : [];
+        const destination = {
+          objective,
+          targetService: interpreted?.target_service || run.intent.target_service,
+          txReference: mergedTx?.reference || interpreted?.transaction_reference,
+          selectedTicketId: selectedTicket,
+          ticketIds,
+        };
+        const { selectors } = resolveDestinationSelectors(destination);
         const routeVerified = window.location.pathname === outcome.finalRoute;
-        if (!routeVerified) {
-          setLifecycle('failed');
-          setBannerNotice({
-            kind: 'danger',
-            message: `Destination route verification failed: expected ${outcome.finalRoute}, got ${window.location.pathname}.`,
-          });
-          return;
+        if (!routeVerified || !findRenderedDestination(selectors) || outcome.confirmedActions.length !== uiActions.length) {
+          throw new Error('The workspace could not verify the requested destination. Open the workflow details to review the outcome.');
         }
 
-        setLifecycle(run.plan.status === 'no_op_satisfied' ? 'already_satisfied' : 'verified');
-        setBannerNotice({
-          kind: 'info',
-          message: `Completed in ${run.plan.steps.length} step${run.plan.steps.length === 1 ? '' : 's'}.`,
-        });
-        const exportAction = uiActions.find((a) => a.type === 'OPEN_REPORT' && Boolean(a.params?.export_csv));
-        if (exportAction && rep) {
-          void api.downloadMonthlyCsv({ from: rep.date_from, to: rep.date_to });
-        }
-        triggerDestinationFocus(
-          outcome.finalRoute,
-          {
-            objective: interpreted?.objective || run.intent.objective,
-            targetService: interpreted?.target_service || run.intent.target_service,
-            txReference: mergedTx?.reference || interpreted?.transaction_reference,
-            ticketIds: createdTickets.length > 0 ? createdTickets.map((t) => t.id) : linkedTicket ? [linkedTicket.id] : undefined,
-            selectedTicketId: linkedTicket?.id ?? null,
-          },
-          attemptId,
-        );
+        triggerDestinationFocus(outcome.finalRoute, destination, attemptId);
         if (outcome.confirmedActions.length > 0) {
           const ackRes = await api.acknowledgeUiActions(run.id, {
             confirmed_actions: outcome.confirmedActions,
@@ -838,13 +912,27 @@ export function App() {
             selected_transaction_id: outcome.selectedTransactionId,
             detail_open: outcome.detailOpen,
           });
-          if (attemptId !== undefined && attemptSeqRef.current !== attemptId) return;
+          if (attemptSeqRef.current !== attemptId) return;
           setActiveRun(ackRes.run);
           setActiveEvents(ackRes.events);
         }
+        setLifecycle(run.plan.status === 'no_op_satisfied' ? 'already_satisfied' : 'verified');
+        const stepCount = run.plan.steps.length;
+        setBannerNotice({ kind: 'info', message: 'Completed in ' + stepCount + ' step' + (stepCount === 1 ? '.' : 's.') });
+        const exportAction = uiActions.find((action) => action.type === 'OPEN_REPORT' && Boolean(action.params?.export_csv));
+        if (exportAction && rep) {
+          void api.downloadMonthlyCsv({ from: rep.date_from, to: rep.date_to }).catch(() => {
+            if (attemptSeqRef.current === attemptId) {
+              setBannerNotice({ kind: 'danger', message: 'The report is ready. CSV download failed.' });
+            }
+          });
+        }
       } else if (run.plan.status === 'no_op_satisfied') {
         if (mergedTx) {
-          dispatchHandlers.setSelectedTransaction(mergedTx, true);
+          flushSync(() => dispatchHandlers.setSelectedTransaction(mergedTx, true));
+        }
+        if (objective === 'investigate_payment' && pathname === '/app/transactions') {
+          triggerDestinationFocus(pathname, { objective, txReference: mergedTx?.reference || selectedTransaction?.reference }, attemptId);
         }
         setLifecycle('already_satisfied');
         setBannerNotice({
@@ -852,7 +940,7 @@ export function App() {
           message: String(run.result?.message || run.plan.reason || 'Objective already satisfied.'),
         });
       } else if (interpreted?.objective === 'investigate_payment' && mergedTx) {
-        dispatchHandlers.setSelectedTransaction(mergedTx, true);
+        flushSync(() => dispatchHandlers.setSelectedTransaction(mergedTx, true));
         setLifecycle('verified');
         setBannerNotice({
           kind: 'info',
@@ -867,19 +955,24 @@ export function App() {
           },
           attemptId,
         );
-      } else if (run.status === 'failed') {
-        setLifecycle('failed');
       } else {
         setLifecycle('verified');
       }
 
-      if (createdTickets.length > 0 || interpreted?.objective === 'resolve_ticket') {
-        await refreshAfterWrite();
+      if (createdTickets.length > 0 || objective === 'resolve_ticket') {
+        // The workflow already supplied the focused records. Refresh the overview separately.
+        if (overview !== null) {
+          void api.getOverview(180).then((result) => {
+            if (attemptSeqRef.current === attemptId) setOverview(result);
+          }).catch(() => {
+            if (attemptSeqRef.current === attemptId) setOverview(null);
+          });
+        }
       } else if (runs !== null && interpreted?.objective !== 'query_activity') {
         void fetchRunsPage(activityPage, activityFilters);
       }
     },
-    [activityFilters, activityPage, detailOpen, dispatchHandlers, fetchRunsPage, pathname, refreshAfterWrite, runs, selectedTransaction?.id, triggerDestinationFocus],
+    [activityFilters, activityPage, detailOpen, dispatchHandlers, fetchRunsPage, overview, pathname, runs, selectedTransaction?.id, selectedTransaction?.reference, triggerDestinationFocus],
   );
 
   const launchIntent = useCallback(
@@ -1009,31 +1102,37 @@ export function App() {
 
   const handleApproveRun = useCallback(async () => {
     if (!activeRun || intentBusy) return;
+    const attemptId = ++attemptSeqRef.current;
     setIntentBusy(true);
     setLifecycle('executing');
     try {
       const res = await api.approveAndExecuteRun(undefined, activeRun.id);
-      await applyCompletedRun(res.run, res.events, activeInterpreted);
+      await applyCompletedRun(res.run, res.events, activeInterpreted, attemptId);
     } catch (err) {
+      if (attemptSeqRef.current !== attemptId) return;
       setLifecycle('failed');
       setBannerNotice({ kind: 'danger', message: err instanceof Error ? err.message : 'Approval execution failed.' });
+      setInspectorOpen(true);
     } finally {
-      setIntentBusy(false);
+      if (attemptSeqRef.current === attemptId) setIntentBusy(false);
     }
   }, [activeInterpreted, activeRun, applyCompletedRun, intentBusy]);
 
   const handleRetryRun = useCallback(async () => {
     if (!activeRun || intentBusy) return;
+    const attemptId = ++attemptSeqRef.current;
     setIntentBusy(true);
     setLifecycle('executing');
     try {
       const res = await api.executeRun(undefined, activeRun.id, false);
-      await applyCompletedRun(res.run, res.events, activeInterpreted);
+      await applyCompletedRun(res.run, res.events, activeInterpreted, attemptId);
     } catch (err) {
+      if (attemptSeqRef.current !== attemptId) return;
       setLifecycle('failed');
       setBannerNotice({ kind: 'danger', message: err instanceof Error ? err.message : 'Retry failed.' });
+      setInspectorOpen(true);
     } finally {
-      setIntentBusy(false);
+      if (attemptSeqRef.current === attemptId) setIntentBusy(false);
     }
   }, [activeInterpreted, activeRun, applyCompletedRun, intentBusy]);
 
@@ -1049,10 +1148,8 @@ export function App() {
       if (runs !== null) {
         void fetchRunsPage(activityPage, activityFilters);
       }
-    } catch {
-      setActiveRun({ ...activeRun, status: 'cancelled' });
-      setLifecycle('cancelled');
-      setBannerNotice({ kind: 'info', message: 'Approval cancelled. No writes executed.' });
+    } catch (error) {
+      setBannerNotice({ kind: 'danger', message: error instanceof Error ? error.message : 'Cancellation could not be confirmed.' });
     } finally {
       setIntentBusy(false);
     }
@@ -1069,7 +1166,10 @@ export function App() {
   function handleLogout() {
     attemptSeqRef.current += 1;
     txReqSeqRef.current = 0;
-    runsReqSeqRef.current = 0;
+    runsReqSeqRef.current += 1;
+    ticketsReqSeqRef.current += 1;
+    productsReqSeqRef.current += 1;
+    catalogueLoadedRef.current = false;
     cancelPendingDestinationFocus();
     setAccountMenu(false);
     clearStoredSession();
@@ -1156,6 +1256,31 @@ export function App() {
   const compactConsole = activeTab !== 'overview';
   const contextualSuggestions = getContextualSuggestions(activeTab, session.role, selectedTransaction);
 
+  const isMacPlatform = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+  const serviceLabel = NAV_ITEMS.find((item) => item.id === activeTab)?.label || activeTab;
+  let consoleContextLabel = serviceLabel;
+  if (activeTab === 'transactions' && selectedTransaction) {
+    consoleContextLabel += ' · ' + selectedTransaction.reference;
+    if (detailOpen) consoleContextLabel += ' (detail)';
+  }
+  if (activeTab === 'products' && selectedProductIds.length > 0) {
+    consoleContextLabel += ' · ' + selectedProductIds.length + ' selected';
+  }
+  if (activeTab === 'reports' && report?.period_label) {
+    consoleContextLabel += ' · ' + report.period_label;
+  }
+
+  const consoleStateClass =
+    intentBusy || lifecycle === 'planning' || lifecycle === 'executing'
+      ? 'is-active'
+      : lifecycle === 'awaiting_approval'
+        ? 'is-approval'
+        : lifecycle === 'blocked' || lifecycle === 'failed'
+          ? 'is-error'
+          : lifecycle === 'verified' || lifecycle === 'already_satisfied'
+            ? 'is-verified'
+            : '';
+
   const pendingCount = overview
     ? Math.max(0, overview.total_transactions - overview.succeeded_transactions - overview.failed_transactions)
     : 0;
@@ -1231,7 +1356,7 @@ export function App() {
           </div>
 
           <button type="button" className="btn btn-ghost" onClick={() => setPalette(true)}>
-            Intent <kbd className="pill">⌘K</kbd>
+            Intent <kbd className="pill">{isMacPlatform ? '⌘K' : 'Ctrl+K'}</kbd>
           </button>
 
           <div className="account" ref={accountMenuRef}>
@@ -1258,9 +1383,12 @@ export function App() {
         </header>
 
         <div className="page">
-          <section className={`intent-console ${compactConsole ? 'compact' : ''}`}>
+          <section className={`intent-console ${compactConsole ? 'compact' : ''} ${consoleStateClass}`.trim()}>
             <div className="inspector-head">
               <span className="eyebrow">Global intent</span>
+              <span className="console-context-note mono" data-testid="console-context-indicator">
+                Context: {consoleContextLabel}
+              </span>
             </div>
 
             <form
@@ -1345,6 +1473,21 @@ export function App() {
           />
 
           <div key={activeTab} className="page-surface">
+            {serviceError?.tab === activeTab && (
+              <div className="form-error service-error" role="alert">
+                <span>{serviceError.message}</span>
+                <button type="button" className="btn btn-ghost" onClick={() => {
+                  setServiceError(null);
+                  if (activeTab === 'tickets' && tickets !== null) {
+                    void fetchTicketsPage(ticketPage, ticketFilterStatus, ticketSearch);
+                  } else if (activeTab === 'history' && runs !== null) {
+                    void fetchRunsPage(activityPage, activityFilters);
+                  } else {
+                    setReloadService((version) => version + 1);
+                  }
+                }}>Retry</button>
+              </div>
+            )}
             {activeTab === 'overview' && (
               <>
                 <div className="page-head">
@@ -1355,20 +1498,20 @@ export function App() {
                   </p>
                 </div>
 
-                <div className="metrics">
-                  <div className="metric">
+                <div className="metrics overview-metrics">
+                  <div className="metric metric-primary-kpi">
                     <span>Total transactions</span>
                     <b>{overview ? overview.total_transactions.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
-                  <div className="metric">
+                  <div className="metric metric-rose">
                     <span>Failed transactions</span>
                     <b>{overview ? overview.failed_transactions.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
-                  <div className="metric">
+                  <div className={`metric ${overview && overview.failed_without_tickets > 0 ? 'metric-amber' : 'metric-mint'}`}>
                     <span>Failed without tickets</span>
                     <b>{overview ? overview.failed_without_tickets.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
-                  <div className="metric">
+                  <div className="metric metric-iris">
                     <span>Open support tickets</span>
                     <b>{overview ? overview.open_tickets.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
@@ -1466,7 +1609,7 @@ export function App() {
                       {runList.length === 0 && (
                         <tr>
                           <td colSpan={2} className="empty">
-                            No workflows recorded yet. Submit an objective in the intent console above.
+                            {activityLoading ? 'Loading recent workflows…' : 'No workflows recorded yet. Submit an objective in the intent console above.'}
                           </td>
                         </tr>
                       )}
@@ -1490,6 +1633,7 @@ export function App() {
             {activeTab === 'products' && (
               <ProductsView
                 products={prodList}
+                loading={products === null && serviceError?.tab !== 'products'}
                 filters={productFilters}
                 selectedProductIds={selectedProductIds}
                 comparisonOpen={comparisonOpen}

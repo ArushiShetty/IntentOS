@@ -5,6 +5,7 @@ import type { Product, ProductFilters } from '../types';
 
 interface ProductsViewProps {
   products: Product[];
+  loading?: boolean;
   filters: ProductFilters;
   selectedProductIds: string[];
   comparisonOpen: boolean;
@@ -20,6 +21,7 @@ function formatInr(minor: number, currency = 'INR'): string {
 
 export function ProductsView({
   products,
+  loading = false,
   filters,
   selectedProductIds,
   comparisonOpen,
@@ -140,7 +142,7 @@ export function ProductsView({
       </div>
 
       {filtered.length === 0 ? (
-        <div className="empty" data-testid="products-empty">No products match the current category or budget constraints.</div>
+        <div className="empty" data-testid="products-empty">{loading ? 'Loading products…' : 'No products match the current category or budget constraints.'}</div>
       ) : (
         <div className="product-grid" data-testid="products-grid">
           {filtered.map((p) => {

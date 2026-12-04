@@ -19,7 +19,7 @@ SHOT_DIR = Path(r'C:\Users\arush\.gemini\antigravity\brain\fea85701-64d4-424a-85
 SHOT_DIR.mkdir(parents=True, exist_ok=True)
 load_dotenv(BACKEND_DIR / '.env')
 
-PW = os.getenv('DEMO_USER_PASSWORD') or 'IntentOS-Demo-2026!'
+PW = os.environ['DEMO_USER_PASSWORD']
 BE_PORT = 8015
 FE_PORT = 5185
 BE_URL = f'http://127.0.0.1:{BE_PORT}'

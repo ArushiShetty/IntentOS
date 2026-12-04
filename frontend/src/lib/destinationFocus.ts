@@ -21,15 +21,11 @@ export function resolveDestinationSelectors(input: DestinationSelectorInput): {
   const obj = input.objective || '';
   const svc = input.targetService || '';
 
-  if (obj === 'investigate_payment') {
-    const rowSel = input.txReference ? `tr[data-testid="tx-row-${input.txReference}"]` : null;
+  if (obj === 'investigate_payment' && input.txReference) {
+    const reference = CSS.escape(input.txReference);
     return {
-      selectors: [
-        '[data-testid="transaction-detail-panel"]',
-        ...(rowSel ? [rowSel] : []),
-        '[data-testid="payments-results"]',
-      ],
-      highlightAllSelector: rowSel ?? undefined,
+      selectors: ['[data-testid="transaction-detail-panel"][data-record-reference="' + reference + '"]'],
+      highlightAllSelector: 'tr[data-testid="tx-row-' + reference + '"]',
     };
   }
 
@@ -46,22 +42,25 @@ export function resolveDestinationSelectors(input: DestinationSelectorInput): {
     obj === 'resolve_ticket' ||
     svc === 'tickets'
   ) {
-    const selRow = input.selectedTicketId ? `tr[data-testid="ticket-row-${input.selectedTicketId}"]` : null;
-    const selectors = [
-      ...(input.selectedTicketId ? ['[data-testid="ticket-detail-panel"]'] : []),
-      ...(selRow ? [selRow] : []),
-      ...(input.ticketIds && input.ticketIds.length > 0 ? ['tr.highlighted-row'] : []),
-      'tr.highlighted-row',
-      '[data-testid="ticket-detail-panel"]',
-      '[data-testid="support-results"]',
-    ];
+    const ticketRows = input.ticketIds?.map((id) => 'tr[data-testid="ticket-row-' + CSS.escape(id) + '"]') ?? [];
+    if (input.selectedTicketId) {
+      const id = CSS.escape(input.selectedTicketId);
+      return {
+        selectors: ['[data-testid="ticket-detail-panel"][data-record-id="' + id + '"]'],
+        highlightAllSelector: 'tr[data-testid="ticket-row-' + id + '"]',
+      };
+    }
     return {
-      selectors: Array.from(new Set(selectors)),
-      highlightAllSelector: selRow || 'tr.highlighted-row',
+      selectors: ticketRows.length ? ticketRows : ['[data-testid="support-results"]'],
+      highlightAllSelector: ticketRows.length ? ticketRows.join(', ') : undefined,
     };
   }
 
-  if (obj === 'compare_products' || svc === 'products') {
+  if (obj === 'compare_products') {
+    return { selectors: ['[data-testid="product-comparison-panel"]'] };
+  }
+
+  if (svc === 'products') {
     return {
       selectors: [
         '[data-testid="product-comparison-panel"]',
@@ -73,8 +72,7 @@ export function resolveDestinationSelectors(input: DestinationSelectorInput): {
 
   if (obj === 'monthly_report' || svc === 'reports') {
     return {
-      selectors: ['[data-testid="report-heading"]', '[data-testid="report-summary-panel"]'],
-      highlightAllSelector: '[data-testid="report-summary-panel"]',
+      selectors: ['[data-testid="report-summary-panel"]'],
     };
   }
 
@@ -135,6 +133,13 @@ function isComfortablyInViewport(el: HTMLElement, clearance: number): boolean {
   return false;
 }
 
+export function findRenderedDestination(selectors: string[]): HTMLElement | undefined {
+  for (const selector of selectors) {
+    const candidate = document.querySelector<HTMLElement>(selector);
+    if (candidate && candidate.getClientRects().length > 0) return candidate;
+  }
+}
+
 /**
  * Apply cancellable destination focus after route, data, and UI state have committed.
  * Never loops or waits on arbitrary animation timers, and immediately cancels on user scroll
@@ -148,21 +153,19 @@ export function scheduleDestinationFocus(
   },
 ): () => void {
   let disposed = false;
-  let raf1 = 0;
-  let raf2 = 0;
+  let frame = 0;
   let clearTimer: number | null = null;
 
   const stop = () => {
     disposed = true;
-    if (raf1) window.cancelAnimationFrame(raf1);
-    if (raf2) window.cancelAnimationFrame(raf2);
+    window.cancelAnimationFrame(frame);
     if (clearTimer !== null) window.clearTimeout(clearTimer);
     window.removeEventListener('wheel', onUserScroll);
     window.removeEventListener('touchstart', onUserScroll);
   };
 
   const onUserScroll = () => {
-    stop();
+    if (!clearTimer) stop();
   };
 
   window.addEventListener('wheel', onUserScroll, { passive: true, once: true });
@@ -178,18 +181,7 @@ export function scheduleDestinationFocus(
       return;
     }
 
-    let primary: HTMLElement | null = null;
-    for (const sel of req.selectors) {
-      const candidate = document.querySelector<HTMLElement>(sel);
-      if (candidate && candidate.offsetParent !== null) {
-        primary = candidate;
-        break;
-      }
-      if (candidate && window.getComputedStyle(candidate).position === 'fixed') {
-        primary = candidate;
-        break;
-      }
-    }
+    const primary = findRenderedDestination(req.selectors);
 
     if (!primary) {
       stop();
@@ -245,14 +237,7 @@ export function scheduleDestinationFocus(
     }, reducedMotion ? 900 : 1800);
   };
 
-  // Wait two animation frames for React route + data + detail panel commit without arbitrary delays
-  raf1 = window.requestAnimationFrame(() => {
-    if (disposed || options.isCancelled()) {
-      stop();
-      return;
-    }
-    raf2 = window.requestAnimationFrame(execute);
-  });
+  frame = window.requestAnimationFrame(execute);
 
   return stop;
 }

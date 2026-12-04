@@ -137,38 +137,28 @@ export function Inspector({
     return null;
   }
 
-  if (!run && !clarification && (lifecycle === 'planning' || lifecycle === 'executing')) {
-    const activeStageIdx = lifecycle === 'executing' ? 3 : 1;
-    const stages = ['Understand', 'Plan', 'Authorize', 'Execute', 'Verify'] as const;
+  if (!clarification && (lifecycle === 'planning' || lifecycle === 'executing')) {
+    const checkingDestination = run?.status === 'completed';
+    const message = lifecycle === 'planning'
+      ? 'Interpreting objective'
+      : checkingDestination
+        ? 'Verifying workspace destination'
+        : 'Waiting for workflow results';
     return (
-      <section className="inspector collapsed" aria-live="polite">
+      <section className="inspector collapsed" role="status">
         <div className="inspector-head">
           <div className="receipt-lead">
             <span className="eyebrow">Workflow</span>
-            <strong>{lifecycle === 'executing' ? 'Executing workflow…' : 'Planning workflow…'}</strong>
-            <span className="receipt-detail">Computing shortest valid sequence and enforcing permissions.</span>
+            <strong>{message}…</strong>
           </div>
-          <div className="inspector-actions">
-            <span className="pill iris">{lifecycle === 'executing' ? 'Executing' : 'Planning'}</span>
-          </div>
-        </div>
-        <div className="live-rail" aria-label="Live execution stages">
-          {stages.map((st, idx) => (
-            <div
-              key={st}
-              className={`live-rail-step ${idx < activeStageIdx ? 'is-done' : idx === activeStageIdx ? 'is-active' : ''}`}
-            >
-              <span className="live-dot" />
-              <span className="mono">{st}</span>
-            </div>
-          ))}
         </div>
       </section>
     );
   }
 
-  const tone = run ? runTone(run.status) : lifecycle === 'blocked' ? 'rose' : 'amber';
-  const label = run ? runLabel(run) : lifecycle === 'blocked' ? 'Unsupported' : 'Clarification required';
+  const destinationFailed = lifecycle === 'failed' && run?.status === 'completed';
+  const tone = destinationFailed ? 'rose' : run ? runTone(run.status) : lifecycle === 'blocked' ? 'rose' : 'amber';
+  const label = destinationFailed ? 'UI unverified' : run ? runLabel(run) : lifecycle === 'blocked' ? 'Unsupported' : 'Clarification required';
   const title = run
     ? objectiveTitle(run.intent.objective)
     : interpreted?.objective === 'unsupported'
@@ -209,6 +199,9 @@ export function Inspector({
   if (clarification) {
     receiptHeadline = 'Clarification required';
     receiptDetail = clarification.question;
+  } else if (destinationFailed) {
+    receiptHeadline = 'Workspace verification incomplete';
+    receiptDetail = 'Review the verified server actions and the destination status.';
   } else if (run?.status === 'completed') {
     const obj = run.intent.objective;
     if (obj === 'investigate_payment' && txResult) {
@@ -266,7 +259,7 @@ export function Inspector({
 
   // Context-aware, permission-checked next actions (never auto-executed, never shown to viewers for writes)
   const nextActions: { label: string; prompt: string }[] = [];
-  if (run?.status === 'completed' && !clarification) {
+  if (run?.status === 'completed' && !clarification && !destinationFailed) {
     if (run.intent.objective === 'investigate_payment' && txResult) {
       if (relatedTicket) {
         nextActions.push({
@@ -319,12 +312,13 @@ export function Inspector({
         .join(' · ')
     : 'overview';
 
-  const actionCountMetric =
-    run && run.status === 'completed'
-      ? `${steps.length} action${steps.length === 1 ? '' : 's'} completed${contextSkipped.length > 0 ? ` · ${contextSkipped.length} context step${contextSkipped.length === 1 ? '' : 's'} skipped` : ''}`
-      : run
-        ? `${steps.length} planned step${steps.length === 1 ? '' : 's'}${contextSkipped.length > 0 ? ` · ${contextSkipped.length} skipped by context` : ''}`
-        : null;
+  const verifiedActions = new Set([...serverEvents, ...uiEvents].map((event) => event.action)).size;
+  const skippedLabel = contextSkipped.length > 0 ? ' · ' + contextSkipped.length + ' skipped by context' : '';
+  const actionCountMetric = run?.status === 'completed'
+    ? verifiedActions + ' verified action' + (verifiedActions === 1 ? '' : 's') + skippedLabel
+    : run
+      ? steps.length + ' planned step' + (steps.length === 1 ? '' : 's') + skippedLabel
+      : null;
 
   const availableMatchedCount = Number((interpreted?.filters as Record<string, unknown> | undefined)?.available_count || 0);
   const canCompareAvailable =
@@ -548,8 +542,8 @@ export function Inspector({
                         <b>{sk.action.replace(/_/g, ' ')}</b>
                       </span>
                       <div className="node-badges">
-                        <span className="pill slate">{inferServiceDestination(sk.action)}</span>
-                        <span className="pill slate">Skipped by valid context</span>
+                        <span className="node-meta mono">{inferServiceDestination(sk.action)}</span>
+                        <span className="pill slate">Skipped by context</span>
                       </div>
                     </div>
                     <details className="node-tech">
@@ -605,11 +599,10 @@ export function Inspector({
                           <NodeIcon state={state} />
                           <b>{s.label || s.name.replace(/_/g, ' ')}</b>
                         </span>
-                          <div className="node-badges">
-                          <span className="pill slate">
-                            {s.action_type === 'ui' ? 'UI' : 'Server'}
+                        <div className="node-badges">
+                          <span className="node-meta mono">
+                            {s.action_type === 'ui' ? 'UI' : 'Server'} · {inferServiceDestination(s.name)}
                           </span>
-                          <span className="pill">{inferServiceDestination(s.name)}</span>
                           <span className={`pill ${statusPillCls}`}>{stLabel}</span>
                         </div>
                       </div>

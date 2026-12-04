@@ -8,8 +8,11 @@ export function runTone(status: string): 'mint' | 'rose' | 'amber' | 'iris' | 's
   return 'slate';
 }
 
-export function runLabel(run: Pick<RunRecord, 'status' | 'plan'>): string {
+export function runLabel(run: Pick<RunRecord, 'status' | 'plan' | 'intent'>): string {
   if (run.plan?.status === 'no_op_satisfied' && run.status === 'completed') {
+    if (run.intent?.objective === 'open_linked_ticket') {
+      return 'No linked ticket';
+    }
     return 'Already satisfied';
   }
   const map: Record<string, string> = {
@@ -18,7 +21,7 @@ export function runLabel(run: Pick<RunRecord, 'status' | 'plan'>): string {
     running: 'Executing',
     completed: 'Verified & complete',
     failed: 'Needs attention',
-    blocked: 'Blocked',
+    blocked: 'Permission denied',
     cancelled: 'Cancelled',
   };
   return map[run.status] || run.status;
@@ -34,6 +37,7 @@ export function objectiveTitle(objective: string): string {
     resolve_ticket: 'Resolve support ticket',
     monthly_report: 'Monthly operations report',
     compare_products: 'Compare products',
+    query_activity: 'Activity audit',
     manual_create_ticket: 'Manual ticket created',
     manual_update_ticket: 'Manual ticket updated',
     unsupported: 'Unsupported request',

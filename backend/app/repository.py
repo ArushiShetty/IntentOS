@@ -802,9 +802,10 @@ class Repository:
         try:
             row = conn.execute(
                 """
-                SELECT r.*, u.name AS actor_name, u.email AS actor_email
+                SELECT r.*, u.name AS actor_name, u.email AS actor_email, m.role AS actor_role
                 FROM runs r
                 JOIN users u ON u.id = r.actor_id
+                LEFT JOIN memberships m ON m.workspace_id = r.workspace_id AND m.user_id = r.actor_id
                 WHERE r.workspace_id = ? AND r.id = ?
                 """,
                 (workspace_id, run_id),
@@ -812,6 +813,92 @@ class Repository:
             if not row:
                 return None
             return self._decode_run(dict(row))
+        finally:
+            self._close(conn)
+
+    def list_workspace_members(self, workspace_id: str) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT u.id AS user_id, u.email, u.name, m.role
+                FROM memberships m
+                JOIN users u ON u.id = m.user_id
+                WHERE m.workspace_id = ?
+                ORDER BY m.role ASC, u.name ASC
+                """,
+                (workspace_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            self._close(conn)
+
+    def list_runs_with_count(
+        self,
+        workspace_id: str,
+        actor_id: str | None = None,
+        status: str | None = None,
+        source: str | None = None,
+        objective: str | None = None,
+        search: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        conn = self._connect()
+        try:
+            clauses = ['r.workspace_id = ?']
+            params: list[Any] = [workspace_id]
+            if actor_id:
+                clauses.append('r.actor_id = ?')
+                params.append(actor_id)
+            if status and status != 'all':
+                clauses.append('r.status = ?')
+                params.append(status)
+            if source == 'manual':
+                clauses.append("json_extract(r.intent_json, '$.objective') LIKE 'manual_%'")
+            elif source == 'intent':
+                clauses.append("COALESCE(json_extract(r.intent_json, '$.objective'), '') NOT LIKE 'manual_%'")
+            if objective and objective != 'all':
+                clauses.append("json_extract(r.intent_json, '$.objective') = ?")
+                params.append(objective)
+            if search and search.strip():
+                term = f'%{search.strip().lower()}%'
+                clauses.append("(LOWER(r.intent_json) LIKE ? OR LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ?)")
+                params.extend([term, term, term])
+            if from_iso:
+                clauses.append('r.created_at >= ?')
+                params.append(from_iso)
+            if to_iso:
+                clauses.append('r.created_at < ?')
+                params.append(to_iso)
+            where_sql = ' AND '.join(clauses)
+            total = int(
+                conn.execute(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM runs r
+                    JOIN users u ON u.id = r.actor_id
+                    WHERE {where_sql}
+                    """,
+                    params,
+                ).fetchone()[0]
+            )
+            page_params = [*params, max(1, min(limit, 100)), max(0, offset)]
+            rows = conn.execute(
+                f"""
+                SELECT r.*, u.name AS actor_name, u.email AS actor_email, m.role AS actor_role
+                FROM runs r
+                JOIN users u ON u.id = r.actor_id
+                LEFT JOIN memberships m ON m.workspace_id = r.workspace_id AND m.user_id = r.actor_id
+                WHERE {where_sql}
+                ORDER BY r.created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                page_params,
+            ).fetchall()
+            return [self._decode_run(dict(r)) for r in rows], total
         finally:
             self._close(conn)
 
@@ -825,38 +912,16 @@ class Repository:
         limit: int = 20,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        conn = self._connect()
-        try:
-            clauses = ['r.workspace_id = ?']
-            params: list[Any] = [workspace_id]
-            if actor_id:
-                clauses.append('r.actor_id = ?')
-                params.append(actor_id)
-            if status and status != 'all':
-                clauses.append('r.status = ?')
-                params.append(status)
-            if from_iso:
-                clauses.append('r.created_at >= ?')
-                params.append(from_iso)
-            if to_iso:
-                clauses.append('r.created_at < ?')
-                params.append(to_iso)
-            where_sql = ' AND '.join(clauses)
-            params.extend([max(1, min(limit, 100)), max(0, offset)])
-            rows = conn.execute(
-                f"""
-                SELECT r.*, u.name AS actor_name, u.email AS actor_email
-                FROM runs r
-                JOIN users u ON u.id = r.actor_id
-                WHERE {where_sql}
-                ORDER BY r.created_at DESC
-                LIMIT ? OFFSET ?
-                """,
-                params,
-            ).fetchall()
-            return [self._decode_run(dict(r)) for r in rows]
-        finally:
-            self._close(conn)
+        rows, _ = self.list_runs_with_count(
+            workspace_id,
+            actor_id=actor_id,
+            status=status,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            limit=limit,
+            offset=offset,
+        )
+        return rows
 
     def approve_run(self, workspace_id: str, run_id: str, approved_by: str) -> dict[str, Any] | None:
         conn = self._connect()
@@ -917,6 +982,35 @@ class Repository:
             run = self.get_run(workspace_id, run_id)
             assert run is not None
             return run
+        finally:
+            self._close(conn)
+
+    def add_run_events_batch(self, run_id: str, events: list[tuple[str, str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        if not events:
+            return []
+        conn = self._connect()
+        try:
+            now_iso = _utc_iso()
+            inserted_ids: list[int] = []
+            for action, ev_status, detail in events:
+                cur = conn.execute(
+                    """
+                    INSERT INTO run_events (run_id, action, status, detail_json, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (run_id, action, ev_status, json.dumps(detail), now_iso),
+                )
+                if cur.lastrowid is not None:
+                    inserted_ids.append(int(cur.lastrowid))
+            conn.commit()
+            if not inserted_ids:
+                return []
+            placeholders = ','.join('?' for _ in inserted_ids)
+            rows = conn.execute(
+                f'SELECT * FROM run_events WHERE id IN ({placeholders}) ORDER BY id ASC',
+                inserted_ids,
+            ).fetchall()
+            return [self._decode_event(dict(r)) for r in rows]
         finally:
             self._close(conn)
 

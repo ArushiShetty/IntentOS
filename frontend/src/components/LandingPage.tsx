@@ -206,10 +206,10 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
         <div className="compare" style={{ marginTop: 28 }}>
           <article>
-            <p className="eyebrow">Measured workspace navigation</p>
-            <div className="stat">6 → 1</div>
+            <p className="eyebrow">Illustrative navigation comparison</p>
+            <div className="stat">Multi-hop → 1</div>
             <p className="muted">
-              A multi-page task (open service, filter records, check ticket state, inspect failure) collapses from six manual hops into one stated objective.
+              A typical cross-service lookup (open Payments, search record, open Support, trace ticket) collapses from multiple menu switches into one stated objective.
             </p>
           </article>
           <article>
@@ -221,7 +221,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           </article>
         </div>
         <p className="footnote">
-          Step counts reflect documented navigation sequences across Products, Payments, Support, and Reports in this workspace.
+          Benchmark latencies and exact step counts are measured across the live synthetic workspace in the project evaluation suite.
         </p>
 
         <div className="trust" style={{ marginTop: '24px' }}>

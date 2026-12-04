@@ -20,7 +20,7 @@ import { api } from './api';
 import { clearStoredSession, getValidAccessToken, loadStoredSession } from './authSession';
 import { AuthGate } from './components/AuthGate';
 import { HistoryView } from './components/HistoryView';
-import { Inspector } from './components/Inspector';
+import { Inspector, type RunLifecycle } from './components/Inspector';
 import { LandingPage } from './components/LandingPage';
 import { ProductsView } from './components/ProductsView';
 import { ReportsView } from './components/ReportsView';
@@ -28,6 +28,7 @@ import { TicketsView } from './components/TicketsView';
 import { TransactionsView } from './components/TransactionsView';
 import { objectiveTitle, runLabel, runTone } from './lib/status';
 import type {
+  ActivityFilters,
   IntentContext,
   MonthlyReport,
   NavTab,
@@ -42,6 +43,7 @@ import type {
   Transaction,
   TransactionFilters,
   UiActionCommand,
+  WorkspaceMember,
 } from './types';
 import { Logo } from './ui/Logo';
 import { dispatchUiActions, type UiDispatchHandlers } from './uiDispatcher';
@@ -87,10 +89,29 @@ export function App() {
   const [products, setProducts] = useState<Product[] | null>(null);
   const [tickets, setTickets] = useState<Ticket[] | null>(null);
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
+  const [activityTotalCount, setActivityTotalCount] = useState<number | null>(null);
+  const [activityPage, setActivityPage] = useState(0);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityFilters, setActivityFilters] = useState<ActivityFilters>({
+    scope: 'self',
+    status: 'all',
+    source: 'all',
+    actorId: '',
+    search: '',
+    dateFrom: '',
+    dateTo: '',
+  });
+  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMember[]>([]);
 
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({ status: 'all', search: '' });
+  const [transactionFilters, setTransactionFilters] = useState<TransactionFilters>({
+    status: 'all',
+    search: '',
+    minAmountInr: '',
+    dateFrom: '',
+    dateTo: '',
+  });
   const [txPage, setTxPage] = useState(0);
 
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
@@ -126,6 +147,7 @@ export function App() {
   // Live intent console + workflow inspector state
   const [intentQuery, setIntentQuery] = useState('');
   const [intentBusy, setIntentBusy] = useState(false);
+  const [lifecycle, setLifecycle] = useState<RunLifecycle>('idle');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const [activeEvents, setActiveEvents] = useState<RunEvent[]>([]);
@@ -134,6 +156,9 @@ export function App() {
   const [clarification, setClarification] = useState<{ question: string; type?: string | null } | null>(null);
   const [bannerNotice, setBannerNotice] = useState<{ kind: 'info' | 'gate' | 'danger'; message: string } | null>(null);
   const intentInputRef = useRef<HTMLInputElement>(null);
+  const attemptSeqRef = useRef(0);
+  const txReqSeqRef = useRef(0);
+  const runsReqSeqRef = useRef(0);
 
   const activeTab = useMemo(() => tabFromPath(pathname), [pathname]);
 
@@ -144,6 +169,12 @@ export function App() {
     setPathname(nextPath);
     setMobileNav(false);
     setInspectorOpen(false);
+    if (!nextPath.startsWith('/app/transactions')) {
+      setDetailOpen(false);
+    }
+    if (!nextPath.startsWith('/app/tickets')) {
+      setSelectedTicketId(null);
+    }
     setBannerNotice((prev) => (prev?.kind === 'info' ? null : prev));
   }, []);
 
@@ -247,7 +278,28 @@ export function App() {
       );
     }
     if ((tab === 'overview' || tab === 'history') && runs === null) {
-      tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
+      setActivityLoading(true);
+      const effScope = session.role === 'admin' ? activityFilters.scope : 'self';
+      tasks.push(
+        api
+          .listRuns(undefined, {
+            limit: tab === 'history' ? 25 : 20,
+            offset: tab === 'history' ? activityPage * 25 : 0,
+            scope: effScope,
+            actor_id: activityFilters.actorId || undefined,
+            status: activityFilters.status !== 'all' ? activityFilters.status : undefined,
+            source: activityFilters.source !== 'all' ? activityFilters.source : undefined,
+            search: activityFilters.search.trim() || undefined,
+          })
+          .then((r) => {
+            setRuns(r.items);
+            setActivityTotalCount(r.total_count ?? r.items.length);
+          })
+          .finally(() => setActivityLoading(false)),
+      );
+    }
+    if (tab === 'history' && session.role === 'admin' && workspaceMembers.length === 0) {
+      tasks.push(api.listWorkspaceMembers().then((r) => setWorkspaceMembers(r.items)));
     }
 
     if (tasks.length > 0) {
@@ -267,11 +319,24 @@ export function App() {
       tasks.push(api.getOverview(180).then((r) => setOverview(r)));
     }
     if (transactions !== null) {
+      const minMinor = transactionFilters.minAmountInr?.trim()
+        ? Math.round(Number(transactionFilters.minAmountInr) * 100)
+        : undefined;
       tasks.push(
-        api.listTransactions(undefined, { limit: 50, offset: txPage * 50 }).then((r) => {
-          setTransactions(r.items);
-          setTxTotalCount(r.total_count ?? r.items.length);
-        }),
+        api
+          .listTransactions(undefined, {
+            limit: 50,
+            offset: txPage * 50,
+            status: transactionFilters.status !== 'all' ? transactionFilters.status : undefined,
+            search: transactionFilters.search.trim() || undefined,
+            min_amount_minor: minMinor !== undefined && !Number.isNaN(minMinor) ? minMinor : undefined,
+            from: transactionFilters.dateFrom || undefined,
+            to: transactionFilters.dateTo || undefined,
+          })
+          .then((r) => {
+            setTransactions(r.items);
+            setTxTotalCount(r.total_count ?? r.items.length);
+          }),
       );
     }
     if (tickets !== null) {
@@ -286,11 +351,27 @@ export function App() {
           .then((r) => setTickets(r.items)),
       );
     }
-    if (runs !== null) {
-      tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
+    if (runs !== null && session) {
+      const effScope = session.role === 'admin' ? activityFilters.scope : 'self';
+      tasks.push(
+        api
+          .listRuns(undefined, {
+            limit: 25,
+            offset: activityPage * 25,
+            scope: effScope,
+            actor_id: activityFilters.actorId || undefined,
+            status: activityFilters.status !== 'all' ? activityFilters.status : undefined,
+            source: activityFilters.source !== 'all' ? activityFilters.source : undefined,
+            search: activityFilters.search.trim() || undefined,
+          })
+          .then((r) => {
+            setRuns(r.items);
+            setActivityTotalCount(r.total_count ?? r.items.length);
+          }),
+      );
     }
     await Promise.all(tasks);
-  }, [overview, transactions, tickets, runs, txPage, ticketPage, ticketFilterStatus, ticketSearch]);
+  }, [overview, transactions, tickets, runs, session, txPage, transactionFilters, ticketPage, ticketFilterStatus, ticketSearch, activityPage, activityFilters]);
 
   const handleSelectTransaction = useCallback((tx: Transaction | null, openDetail: boolean) => {
     if (tx) {
@@ -312,21 +393,30 @@ export function App() {
   const fetchTransactionsPage = useCallback(
     async (page: number, nextFilters: TransactionFilters) => {
       if (!session) return;
+      const reqId = ++txReqSeqRef.current;
       setTxLoading(true);
       setTxError(null);
+      const minMinor = nextFilters.minAmountInr?.trim() ? Math.round(Number(nextFilters.minAmountInr) * 100) : undefined;
       try {
         const res = await api.listTransactions(undefined, {
           limit: 50,
           offset: page * 50,
           status: nextFilters.status !== 'all' ? nextFilters.status : undefined,
           search: nextFilters.search.trim() || undefined,
+          min_amount_minor: minMinor !== undefined && !Number.isNaN(minMinor) ? minMinor : undefined,
+          from: nextFilters.dateFrom || undefined,
+          to: nextFilters.dateTo || undefined,
         });
+        if (txReqSeqRef.current !== reqId) return;
         setTransactions(res.items);
         setTxTotalCount(res.total_count ?? res.items.length);
       } catch (err: unknown) {
+        if (txReqSeqRef.current !== reqId) return;
         setTxError(err instanceof Error ? err.message : 'Unable to load transactions.');
       } finally {
-        setTxLoading(false);
+        if (txReqSeqRef.current === reqId) {
+          setTxLoading(false);
+        }
       }
     },
     [session],
@@ -396,11 +486,68 @@ export function App() {
     [fetchTicketsPage, ticketFilterStatus, ticketSearch],
   );
 
+  const fetchRunsPage = useCallback(
+    async (page: number, nextFilters: ActivityFilters) => {
+      if (!session) return;
+      const reqId = ++runsReqSeqRef.current;
+      setActivityLoading(true);
+      const effScope = session.role === 'admin' ? nextFilters.scope : 'self';
+      let toIso: string | undefined;
+      if (nextFilters.dateTo) {
+        const d = new Date(`${nextFilters.dateTo}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + 1);
+        toIso = `${d.toISOString().slice(0, 10)}T00:00:00+00:00`;
+      }
+      try {
+        const res = await api.listRuns(undefined, {
+          limit: 25,
+          offset: page * 25,
+          scope: effScope,
+          actor_id: effScope === 'workspace' && nextFilters.actorId ? nextFilters.actorId : undefined,
+          status: nextFilters.status !== 'all' ? nextFilters.status : undefined,
+          source: nextFilters.source !== 'all' ? nextFilters.source : undefined,
+          search: nextFilters.search.trim() || undefined,
+          from: nextFilters.dateFrom ? `${nextFilters.dateFrom}T00:00:00+00:00` : undefined,
+          to: toIso,
+        });
+        if (runsReqSeqRef.current !== reqId) return;
+        setRuns(res.items);
+        setActivityTotalCount(res.total_count ?? res.items.length);
+      } finally {
+        if (runsReqSeqRef.current === reqId) {
+          setActivityLoading(false);
+        }
+      }
+    },
+    [session],
+  );
+
+  const handleActivityFiltersChange = useCallback(
+    (next: ActivityFilters) => {
+      setActivityFilters(next);
+      setActivityPage(0);
+      void fetchRunsPage(0, next);
+    },
+    [fetchRunsPage],
+  );
+
+  const handleActivityPageChange = useCallback(
+    (nextPage: number) => {
+      const clamped = Math.max(0, nextPage);
+      setActivityPage(clamped);
+      void fetchRunsPage(clamped, activityFilters);
+    },
+    [fetchRunsPage, activityFilters],
+  );
+
   const dispatchHandlers: UiDispatchHandlers = useMemo(
     () => ({
       navigate,
       setSelectedTransaction: handleSelectTransaction,
-      setTransactionFilters,
+      setTransactionFilters: (next) => {
+        setTransactionFilters(next);
+        setTxPage(0);
+      },
       setProductFilters: (next) => setProductFilters((prev) => ({ ...prev, ...next })),
       setSelectedProductIds: (ids, openComp) => {
         setSelectedProductIds(ids);
@@ -417,12 +564,17 @@ export function App() {
         if (search !== undefined) setTicketSearch(search);
         if (selTicketId !== undefined) setSelectedTicketId(selTicketId);
       },
+      setActivityFilters: (partial) => {
+        setActivityFilters((prev) => ({ ...prev, ...partial }));
+        setActivityPage(0);
+      },
     }),
     [navigate, handleSelectTransaction],
   );
 
   const applyCompletedRun = useCallback(
-    async (run: RunRecord, events: RunEvent[], interpreted: StructuredIntent | null) => {
+    async (run: RunRecord, events: RunEvent[], interpreted: StructuredIntent | null, attemptId?: number) => {
+      if (attemptId !== undefined && attemptSeqRef.current !== attemptId) return;
       setActiveRun(run);
       setActiveEvents(events);
       const uiActions = (run.result?.ui_actions || []) as UiActionCommand[];
@@ -443,6 +595,9 @@ export function App() {
       const filteredTickets = (run.result?.tickets || null) as Ticket[] | null;
       const createdTickets = (run.result?.created_tickets || []) as Ticket[];
       const linkedTicket = (run.result?.related_ticket || null) as Ticket | null;
+      const activityRunsResult = (run.result?.activity_runs || null) as RunRecord[] | null;
+      const activityTotalResult = typeof run.result?.activity_total === 'number' ? run.result.activity_total : null;
+
       if (createdTickets.length > 0) {
         setLastCreatedTicketIds(createdTickets.map((t) => t.id));
         setTickets((prev) => {
@@ -458,6 +613,8 @@ export function App() {
           setTxTotalCount(filteredTxs.length);
           setTxPage(0);
         }
+        setSelectedTransaction(null);
+        setDetailOpen(false);
         setActiveIntentFilters({
           ...(interpreted.filters || {}),
           ...(interpreted.time_range_days ? { time_range_days: interpreted.time_range_days } : {}),
@@ -471,6 +628,10 @@ export function App() {
         if (linkedTicket) setSelectedTicketId(linkedTicket.id);
       } else if (interpreted?.objective === 'triage_failed_payments' && createdTickets.length > 0) {
         setActiveIntentFilters({});
+      } else if (interpreted?.objective === 'query_activity' && Array.isArray(activityRunsResult)) {
+        setRuns(activityRunsResult);
+        setActivityTotalCount(activityTotalResult ?? activityRunsResult.length);
+        setActivityPage(0);
       }
 
       if (uiActions.length > 0) {
@@ -482,6 +643,20 @@ export function App() {
           detailOpen,
           dispatchHandlers,
         );
+        // Verify rendered route & destination state actually synchronized before sending UI acknowledgement
+        await new Promise((resolve) => window.setTimeout(resolve, 40));
+        if (attemptId !== undefined && attemptSeqRef.current !== attemptId) return;
+        const routeVerified = window.location.pathname === outcome.finalRoute;
+        if (!routeVerified) {
+          setLifecycle('failed');
+          setBannerNotice({
+            kind: 'danger',
+            message: `Destination route verification failed: expected ${outcome.finalRoute}, got ${window.location.pathname}.`,
+          });
+          return;
+        }
+
+        setLifecycle(run.plan.status === 'no_op_satisfied' ? 'already_satisfied' : 'verified');
         setBannerNotice({
           kind: 'info',
           message: `Completed in ${run.plan.steps.length} step${run.plan.steps.length === 1 ? '' : 's'}.`,
@@ -497,6 +672,7 @@ export function App() {
             selected_transaction_id: outcome.selectedTransactionId,
             detail_open: outcome.detailOpen,
           });
+          if (attemptId !== undefined && attemptSeqRef.current !== attemptId) return;
           setActiveRun(ackRes.run);
           setActiveEvents(ackRes.events);
         }
@@ -504,54 +680,66 @@ export function App() {
         if (mergedTx) {
           dispatchHandlers.setSelectedTransaction(mergedTx, true);
         }
+        setLifecycle('already_satisfied');
         setBannerNotice({
           kind: 'info',
           message: String(run.result?.message || run.plan.reason || 'Objective already satisfied.'),
         });
       } else if (interpreted?.objective === 'investigate_payment' && mergedTx) {
         dispatchHandlers.setSelectedTransaction(mergedTx, true);
+        setLifecycle('verified');
         setBannerNotice({
           kind: 'info',
           message: `${mergedTx.reference} (${mergedTx.failure_code || mergedTx.status}) verified in Payments (0 extra steps needed).`,
         });
+      } else if (run.status === 'failed') {
+        setLifecycle('failed');
+      } else {
+        setLifecycle('verified');
       }
 
       if (createdTickets.length > 0 || interpreted?.objective === 'resolve_ticket') {
         await refreshAfterWrite();
-      } else if (runs !== null) {
-        void api.listRuns(undefined, 20).then((r) => setRuns(r.items));
+      } else if (runs !== null && interpreted?.objective !== 'query_activity') {
+        void fetchRunsPage(activityPage, activityFilters);
       }
     },
-    [detailOpen, dispatchHandlers, pathname, refreshAfterWrite, selectedTransaction?.id],
+    [activityFilters, activityPage, detailOpen, dispatchHandlers, fetchRunsPage, pathname, refreshAfterWrite, runs, selectedTransaction?.id],
   );
 
   const launchIntent = useCallback(
     async (rawText: string) => {
       const trimmed = rawText.trim();
       if (!trimmed || intentBusy) return;
+      const attemptId = ++attemptSeqRef.current;
       setIntentQuery(trimmed);
       setIntentBusy(true);
-      setBannerNotice(null);
+      setActiveRun(null);
+      setActiveEvents([]);
+      setActiveInterpreted(null);
       setClarification(null);
+      setBannerNotice(null);
+      setLifecycle('planning');
 
       const ctx: IntentContext = {
-        current_view: detailOpen && selectedTransaction ? 'transaction_detail' : activeTab,
-        transaction_id: selectedTransaction?.id ?? null,
-        transaction_reference: selectedTransaction?.reference ?? null,
+        current_view: activeTab === 'transactions' && detailOpen && selectedTransaction ? 'transaction_detail' : activeTab,
+        transaction_id: activeTab === 'transactions' || activeTab === 'tickets' ? selectedTransaction?.id ?? null : null,
+        transaction_reference: activeTab === 'transactions' || activeTab === 'tickets' ? selectedTransaction?.reference ?? null : null,
         loaded_transactions: transactions !== null,
         context_loaded_at: new Date().toISOString(),
-        product_ids: selectedProductIds,
+        product_ids: activeTab === 'products' ? selectedProductIds : [],
         report_date_from: reportDateFrom || undefined,
         report_date_to: reportDateTo || undefined,
         active_filters: activeIntentFilters,
         last_created_ticket_ids: lastCreatedTicketIds,
-        selected_ticket_id: selectedTicketId,
+        selected_ticket_id: activeTab === 'tickets' ? selectedTicketId : null,
       };
       setRunOriginContext(ctx);
       setInspectorOpen(false);
 
       try {
         const interpreted = await api.interpretIntent(undefined, trimmed, ctx);
+        if (attemptSeqRef.current !== attemptId) return;
         setActiveInterpreted(interpreted);
 
         if (interpreted.clarification_needed) {
@@ -568,6 +756,7 @@ export function App() {
             navigate('/app/products');
           }
           const msg = interpreted.clarification_question || 'Please provide additional details.';
+          setLifecycle(msg.toLowerCase().includes('not found') ? 'not_found' : 'clarification');
           setClarification({ question: msg, type: interpreted.clarification_type });
           setBannerNotice({ kind: 'gate', message: msg });
           setInspectorOpen(true);
@@ -576,17 +765,21 @@ export function App() {
 
         if (interpreted.objective === 'unsupported') {
           const msg = interpreted.unsupported_reason || 'This request is outside the supported workspace actions.';
+          setLifecycle('blocked');
           setBannerNotice({ kind: 'danger', message: msg });
           setInspectorOpen(true);
           return;
         }
 
+        setLifecycle('executing');
         const planned = await api.planRun(undefined, interpreted, ctx, true, false);
+        if (attemptSeqRef.current !== attemptId) return;
         const { run, events } = planned;
         setActiveRun(run);
         setActiveEvents(events);
 
         if (run.status === 'blocked') {
+          setLifecycle('blocked');
           setBannerNotice({
             kind: 'danger',
             message: run.plan.reason || 'You do not have permission for this workflow.',
@@ -596,6 +789,7 @@ export function App() {
         }
 
         if (run.plan.requires_approval && run.status === 'planned') {
+          setLifecycle('awaiting_approval');
           setBannerNotice({
             kind: 'gate',
             message: `Approval required for ${run.plan.proposed_targets?.length || 0} record(s). Review scope in the inspector.`,
@@ -604,15 +798,19 @@ export function App() {
           return;
         }
 
-        await applyCompletedRun(run, events, interpreted);
+        await applyCompletedRun(run, events, interpreted, attemptId);
       } catch (err: unknown) {
+        if (attemptSeqRef.current !== attemptId) return;
+        setLifecycle('failed');
         setBannerNotice({
           kind: 'danger',
           message: err instanceof Error ? err.message : 'Workflow failed.',
         });
         setInspectorOpen(true);
       } finally {
-        setIntentBusy(false);
+        if (attemptSeqRef.current === attemptId) {
+          setIntentBusy(false);
+        }
       }
     },
     [
@@ -620,6 +818,7 @@ export function App() {
       activeTab,
       applyCompletedRun,
       detailOpen,
+      dispatchHandlers,
       intentBusy,
       lastCreatedTicketIds,
       navigate,
@@ -635,10 +834,12 @@ export function App() {
   const handleApproveRun = useCallback(async () => {
     if (!activeRun || intentBusy) return;
     setIntentBusy(true);
+    setLifecycle('executing');
     try {
       const res = await api.approveAndExecuteRun(undefined, activeRun.id);
       await applyCompletedRun(res.run, res.events, activeInterpreted);
     } catch (err) {
+      setLifecycle('failed');
       setBannerNotice({ kind: 'danger', message: err instanceof Error ? err.message : 'Approval execution failed.' });
     } finally {
       setIntentBusy(false);
@@ -648,10 +849,12 @@ export function App() {
   const handleRetryRun = useCallback(async () => {
     if (!activeRun || intentBusy) return;
     setIntentBusy(true);
+    setLifecycle('executing');
     try {
       const res = await api.executeRun(undefined, activeRun.id, false);
       await applyCompletedRun(res.run, res.events, activeInterpreted);
     } catch (err) {
+      setLifecycle('failed');
       setBannerNotice({ kind: 'danger', message: err instanceof Error ? err.message : 'Retry failed.' });
     } finally {
       setIntentBusy(false);
@@ -665,17 +868,19 @@ export function App() {
       const res = await api.cancelRun(activeRun.id);
       setActiveRun(res.run);
       setActiveEvents(res.events);
+      setLifecycle('cancelled');
       setBannerNotice({ kind: 'info', message: 'Approval cancelled. No writes executed.' });
       if (runs !== null) {
-        void api.listRuns(undefined, 20).then((r) => setRuns(r.items));
+        void fetchRunsPage(activityPage, activityFilters);
       }
     } catch {
       setActiveRun({ ...activeRun, status: 'cancelled' });
+      setLifecycle('cancelled');
       setBannerNotice({ kind: 'info', message: 'Approval cancelled. No writes executed.' });
     } finally {
       setIntentBusy(false);
     }
-  }, [activeRun, intentBusy, runs]);
+  }, [activeRun, activityFilters, activityPage, fetchRunsPage, intentBusy, runs]);
 
   function handleAuthenticated() {
     void restoreSession().then(() => {
@@ -684,6 +889,7 @@ export function App() {
   }
 
   function handleLogout() {
+    attemptSeqRef.current += 1;
     clearStoredSession();
     setSession(null);
     setOverview(null);
@@ -692,8 +898,14 @@ export function App() {
     setProducts(null);
     setTickets(null);
     setRuns(null);
+    setActivityTotalCount(null);
+    setActivityPage(0);
+    setWorkspaceMembers([]);
+    setActivityFilters({ scope: 'self', status: 'all', source: 'all', actorId: '', search: '', dateFrom: '', dateTo: '' });
     setSelectedTransaction(null);
     setDetailOpen(false);
+    setTransactionFilters({ status: 'all', search: '', minAmountInr: '', dateFrom: '', dateTo: '' });
+    setTxPage(0);
     setSelectedProductIds([]);
     setComparisonOpen(false);
     setReport(null);
@@ -703,6 +915,7 @@ export function App() {
     setRunOriginContext(null);
     setClarification(null);
     setBannerNotice(null);
+    setLifecycle('idle');
     setLastCreatedTicketIds([]);
     setActiveIntentFilters({});
     setSelectedTicketId(null);
@@ -917,6 +1130,7 @@ export function App() {
           </section>
 
           <Inspector
+            lifecycle={lifecycle}
             run={activeRun}
             events={activeEvents}
             interpreted={activeInterpreted}
@@ -930,6 +1144,7 @@ export function App() {
               setActiveRun(null);
               setClarification(null);
               setBannerNotice(null);
+              setLifecycle('idle');
             }}
             onRunSuggestedIntent={(prompt) => void launchIntent(prompt)}
             onApprove={() => void handleApproveRun()}
@@ -1122,10 +1337,35 @@ export function App() {
                   setReportDateFrom(from);
                   setReportDateTo(to);
                 }}
+                onDrillDownFailure={(code, fromIso, toIso) => {
+                  const nextFilters: TransactionFilters = {
+                    status: 'failed',
+                    search: code,
+                    minAmountInr: '',
+                    dateFrom: fromIso,
+                    dateTo: toIso,
+                  };
+                  setTransactionFilters(nextFilters);
+                  setTxPage(0);
+                  navigate('/app/transactions');
+                  void fetchTransactionsPage(0, nextFilters);
+                }}
               />
             )}
 
-            {activeTab === 'history' && <HistoryView runs={runList} actorDisplayName={session.name} />}
+            {activeTab === 'history' && (
+              <HistoryView
+                runs={runList}
+                totalCount={activityTotalCount}
+                page={activityPage}
+                loading={activityLoading}
+                viewerRole={session.role}
+                filters={activityFilters}
+                members={workspaceMembers}
+                onFiltersChange={handleActivityFiltersChange}
+                onPageChange={handleActivityPageChange}
+              />
+            )}
           </div>
         </div>
       </div>

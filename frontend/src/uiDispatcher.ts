@@ -1,4 +1,5 @@
 import type {
+  ActivityFilters,
   MonthlyReport,
   Product,
   ProductFilters,
@@ -20,6 +21,8 @@ const ALLOWLISTED_ACTIONS = new Set<UiActionType>([
   'OPEN_REPORT',
   'OPEN_SUPPORT',
   'SELECT_TICKETS',
+  'OPEN_ACTIVITY',
+  'SET_ACTIVITY_FILTERS',
 ]);
 
 const ALLOWED_SERVICES: Record<string, string> = {
@@ -53,6 +56,7 @@ export interface UiDispatchHandlers {
     selectedTicketId?: string | null,
     search?: string,
   ) => void;
+  setActivityFilters?: (next: Partial<ActivityFilters>) => void;
 }
 
 export interface UiDispatchOutcome {
@@ -98,7 +102,11 @@ export function dispatchUiActions(
       case 'SET_TRANSACTION_FILTERS': {
         const status = (p.status as TransactionFilters['status']) || 'all';
         const search = typeof p.search === 'string' ? p.search : '';
-        handlers.setTransactionFilters({ status, search });
+        const minAmountInr =
+          typeof p.min_amount_minor === 'number' ? String(Math.round(p.min_amount_minor / 100)) : '';
+        const dateFrom = typeof p.date_from === 'string' ? p.date_from : '';
+        const dateTo = typeof p.date_to === 'string' ? p.date_to : '';
+        handlers.setTransactionFilters({ status, search, minAmountInr, dateFrom, dateTo });
         confirmedActions.push('SET_TRANSACTION_FILTERS');
         break;
       }
@@ -179,6 +187,24 @@ export function dispatchUiActions(
         const selTicketId = typeof p.selected_ticket_id === 'string' ? p.selected_ticket_id : null;
         handlers.setTicketFilterStatus(ticketStatusState, ids, selTicketId, ticketSearchState);
         confirmedActions.push('SELECT_TICKETS');
+        break;
+      }
+      case 'OPEN_ACTIVITY': {
+        const scope = p.scope === 'workspace' ? 'workspace' : 'self';
+        handlers.setActivityFilters?.({ scope });
+        confirmedActions.push('OPEN_ACTIVITY');
+        break;
+      }
+      case 'SET_ACTIVITY_FILTERS': {
+        handlers.setActivityFilters?.({
+          scope: p.scope === 'workspace' ? 'workspace' : 'self',
+          status: typeof p.status === 'string' ? p.status : 'all',
+          source: p.source === 'manual' || p.source === 'intent' ? p.source : 'all',
+          actorId: typeof p.actor_id === 'string' ? p.actor_id : '',
+          dateFrom: typeof p.date_from === 'string' ? p.date_from.slice(0, 10) : '',
+          dateTo: typeof p.date_to === 'string' ? p.date_to.slice(0, 10) : '',
+        });
+        confirmedActions.push('SET_ACTIVITY_FILTERS');
         break;
       }
     }

@@ -11,7 +11,21 @@ import {
 } from '../lib/status';
 import type { IntentContext, MonthlyReport, RunEvent, RunRecord, StructuredIntent, Ticket, Transaction } from '../types';
 
+export type RunLifecycle =
+  | 'idle'
+  | 'planning'
+  | 'clarification'
+  | 'awaiting_approval'
+  | 'executing'
+  | 'verified'
+  | 'already_satisfied'
+  | 'not_found'
+  | 'blocked'
+  | 'failed'
+  | 'cancelled';
+
 interface InspectorProps {
+  lifecycle?: RunLifecycle;
   run: RunRecord | null;
   events: RunEvent[];
   interpreted: StructuredIntent | null;
@@ -76,6 +90,7 @@ function NodeIcon({ state }: { state: NodeVisualState }) {
 }
 
 export function Inspector({
+  lifecycle = 'idle',
   run,
   events,
   interpreted,
@@ -100,11 +115,34 @@ export function Inspector({
     setShowAllTargets(false);
   }, [run?.id]);
 
-  if (!run && !clarification) return null;
+  if (!run && !clarification && lifecycle !== 'planning' && lifecycle !== 'executing' && lifecycle !== 'not_found' && lifecycle !== 'blocked') {
+    return null;
+  }
 
-  const tone = run ? runTone(run.status) : 'amber';
-  const label = run ? runLabel(run) : 'Clarification required';
-  const title = run ? objectiveTitle(run.intent.objective) : 'Clarification needed';
+  if (!run && !clarification && (lifecycle === 'planning' || lifecycle === 'executing')) {
+    return (
+      <section className="inspector collapsed" aria-live="polite">
+        <div className="inspector-head">
+          <div className="receipt-lead">
+            <span className="eyebrow">Workflow</span>
+            <strong>{lifecycle === 'executing' ? 'Executing workflow…' : 'Planning workflow…'}</strong>
+            <span className="receipt-detail">Validating permissions, route state, and shortest action sequence.</span>
+          </div>
+          <div className="inspector-actions">
+            <span className="pill iris">{lifecycle === 'executing' ? 'Executing' : 'Planning'}</span>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const tone = run ? runTone(run.status) : lifecycle === 'blocked' ? 'rose' : 'amber';
+  const label = run ? runLabel(run) : lifecycle === 'blocked' ? 'Unsupported' : 'Clarification required';
+  const title = run
+    ? objectiveTitle(run.intent.objective)
+    : interpreted?.objective === 'unsupported'
+      ? 'Unsupported request'
+      : 'Clarification needed';
 
   const steps = run?.plan?.steps || [];
   const eliminated = run?.plan?.eliminated_steps || [];
@@ -124,18 +162,23 @@ export function Inspector({
   const skippedDupes = (run?.result?.skipped_duplicates || []) as unknown[];
   const txsList = (run?.result?.transactions || []) as Transaction[];
   const comparisonObj = (run?.result?.comparison || null) as { products?: unknown[] } | null;
+  const activityTotal = typeof run?.result?.activity_total === 'number' ? run.result.activity_total : null;
 
   const outcomeMsg =
     (typeof run?.result?.message === 'string' && run.result.message) ||
     (typeof run?.result?.error === 'string' && run.result.error) ||
     run?.plan?.reason ||
+    interpreted?.unsupported_reason ||
     null;
 
-  // Derive accurate Level-1 Outcome Receipt headline & summary strictly from actual execution results
+  // Derive Level-1 Outcome Receipt cleanly from actual execution state
   let receiptHeadline = title;
   let receiptDetail = outcomeMsg || '';
 
-  if (run?.status === 'completed') {
+  if (clarification) {
+    receiptHeadline = 'Clarification required';
+    receiptDetail = clarification.question;
+  } else if (run?.status === 'completed') {
     const obj = run.intent.objective;
     if (obj === 'investigate_payment' && txResult) {
       receiptHeadline = 'Payment located';
@@ -145,7 +188,7 @@ export function Inspector({
         receiptHeadline = `Ticket linked (${relatedTicket.status})`;
         receiptDetail = `${relatedTicket.summary} · ${txResult?.reference || run.intent.transaction_reference || ''}`;
       } else {
-        receiptHeadline = 'No linked support ticket';
+        receiptHeadline = 'Missing linked ticket';
         receiptDetail = outcomeMsg || `No ticket exists yet for ${txResult?.reference || run.intent.transaction_reference || 'this payment'}.`;
       }
     } else if (obj === 'filter_payments') {
@@ -172,15 +215,18 @@ export function Inspector({
       const tkItems = (run?.result?.tickets || []) as Ticket[];
       receiptHeadline = 'Support queue updated';
       receiptDetail = `${tkItems.length} ticket${tkItems.length === 1 ? '' : 's'} matching filter`;
+    } else if (obj === 'query_activity') {
+      receiptHeadline = 'Activity filtered';
+      receiptDetail = `${activityTotal ?? ((run?.result?.activity_runs as unknown[] | undefined)?.length ?? 0)} authorized workflow run(s)`;
     }
   } else if (isApprovalPending) {
     receiptHeadline = 'Approval required';
     receiptDetail = `Review ${targets.length} proposed target record${targets.length === 1 ? '' : 's'} before execution.`;
   } else if (run?.status === 'failed') {
     receiptHeadline = retryAllowed ? 'Recoverable interruption' : 'Workflow failed';
-    receiptDetail = outcomeMsg || 'Execution did not complete cleanly.';
+    receiptDetail = outcomeMsg || 'Execution or verification did not complete cleanly.';
   } else if (run?.status === 'blocked') {
-    receiptHeadline = 'Permission or validation block';
+    receiptHeadline = 'Permission denied';
     receiptDetail = outcomeMsg || 'Action blocked by workspace authorization.';
   } else if (run?.status === 'cancelled') {
     receiptHeadline = 'Approval cancelled';
@@ -189,7 +235,7 @@ export function Inspector({
 
   // Context-aware, permission-checked next actions (never auto-executed, never shown to viewers for writes)
   const nextActions: { label: string; prompt: string }[] = [];
-  if (run?.status === 'completed') {
+  if (run?.status === 'completed' && !clarification) {
     if (run.intent.objective === 'investigate_payment' && txResult) {
       if (relatedTicket) {
         nextActions.push({
@@ -244,10 +290,14 @@ export function Inspector({
 
   const actionCountMetric =
     run && run.status === 'completed'
-      ? `${steps.length} action${steps.length === 1 ? '' : 's'} completed${contextSkipped.length > 0 ? ` · ${contextSkipped.length} unnecessary action${contextSkipped.length === 1 ? '' : 's'} avoided` : ''}`
+      ? `${steps.length} action${steps.length === 1 ? '' : 's'} completed${contextSkipped.length > 0 ? ` · ${contextSkipped.length} context step${contextSkipped.length === 1 ? '' : 's'} skipped` : ''}`
       : run
         ? `${steps.length} planned step${steps.length === 1 ? '' : 's'}${contextSkipped.length > 0 ? ` · ${contextSkipped.length} skipped by context` : ''}`
         : null;
+
+  const availableMatchedCount = Number((interpreted?.filters as Record<string, unknown> | undefined)?.available_count || 0);
+  const canCompareAvailable =
+    Boolean(clarification && clarification.type === 'select_products' && (interpreted?.product_ids?.length || 0) >= 2);
 
   return (
     <section
@@ -268,9 +318,11 @@ export function Inspector({
         </div>
         <div className="inspector-actions">
           <span className={`pill ${tone}`}>{label}</span>
-          <button className="quiet" onClick={onToggle} type="button">
-            {open ? 'Hide details' : 'View workflow'}
-          </button>
+          {run && (
+            <button className="quiet" onClick={onToggle} type="button">
+              {open ? 'Hide details' : 'View workflow'}
+            </button>
+          )}
           {!isApprovalPending && !busy && (
             <button
               className="quiet"
@@ -310,7 +362,7 @@ export function Inspector({
               <p className="eyebrow">Exact-scope approval required</p>
               <b>
                 Proposing {targets.length} support ticket{targets.length === 1 ? '' : 's'}
-                {run.intent.time_range_days ? ` (last ${run.intent.time_range_days} days)` : ''}
+                {run.intent.time_range_days ? ` (last ${run.intent.time_range_days} days window)` : ''}
               </b>
             </div>
             {excluded && (
@@ -402,6 +454,20 @@ export function Inspector({
         <div className="metric inspector-callout" style={{ marginTop: 10 }}>
           <p className="eyebrow">Clarification required</p>
           <b>{clarification.question}</b>
+          <div className="toolbar" style={{ marginTop: 10, marginBottom: 0 }}>
+            {canCompareAvailable && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onRunSuggestedIntent(`Compare ${availableMatchedCount || interpreted?.product_ids?.length || 2} products.`)}
+              >
+                Compare {availableMatchedCount || interpreted?.product_ids?.length || 2} available products
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost" onClick={onDismiss}>
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 
@@ -418,22 +484,20 @@ export function Inspector({
       )}
 
       {/* Level 2 & Level 3: Visual Workflow + Collapsible Technical Details */}
-      {open && (
+      {open && run && (
         <div className="inspector-body">
           <div className="inspector-trace-head">
             <span className="eyebrow">
-              {run?.status === 'completed'
+              {run.status === 'completed'
                 ? 'Completed execution trace'
-                : run?.status === 'running'
+                : run.status === 'running'
                   ? 'Live execution trace'
                   : 'Planned workflow graph'}
             </span>
-            {run && (
-              <span className="muted mono" style={{ fontSize: 11 }}>
-                {run.intent.parser_source.replace(/_/g, ' ')} · cost {run.plan.total_cost}
-                {typeof run.plan.explored_states === 'number' ? ` · ${run.plan.explored_states} states explored` : ''}
-              </span>
-            )}
+            <span className="muted mono" style={{ fontSize: 11 }}>
+              {run.intent.parser_source.replace(/_/g, ' ')} · cost {run.plan.total_cost}
+              {typeof run.plan.explored_states === 'number' ? ` · ${run.plan.explored_states} states explored` : ''}
+            </span>
           </div>
 
           {(steps.length > 0 || contextSkipped.length > 0) && (
@@ -478,7 +542,7 @@ export function Inspector({
               <p>
                 {perm
                   ? `${perm.role}: ${perm.allowed ? 'Authorized' : 'Denied'} — ${perm.reason}`
-                  : run?.plan.status === 'blocked_permission'
+                  : run.plan.status === 'blocked_permission'
                     ? run.plan.reason || 'Denied by workspace role'
                     : 'Validated server-side against workspace membership'}
               </p>
@@ -486,15 +550,17 @@ export function Inspector({
             <article>
               <p className="eyebrow">Approval</p>
               <p>
-                {run?.plan.requires_approval
-                  ? run.status === 'planned'
-                    ? `Exact-scope confirmation required (${targets.length} record${targets.length === 1 ? '' : 's'})`
-                    : run.approved_at
-                      ? `Approved at ${new Date(run.approved_at).toLocaleTimeString()}`
-                      : run.status === 'cancelled'
-                        ? 'Cancelled — no writes executed'
-                        : 'Write scope gated by approval'
-                  : 'Read-only path — human approval not required'}
+                {run.status === 'blocked'
+                  ? 'Blocked before write execution'
+                  : run.plan.requires_approval
+                    ? run.status === 'planned'
+                      ? `Exact-scope confirmation required (${targets.length} record${targets.length === 1 ? '' : 's'})`
+                      : run.approved_at
+                        ? `Approved at ${new Date(run.approved_at).toLocaleTimeString()}`
+                        : run.status === 'cancelled'
+                          ? 'Cancelled — no writes executed'
+                          : 'Write scope gated by approval'
+                    : 'Read-only path — human approval not required'}
               </p>
             </article>
             <article>
@@ -502,9 +568,11 @@ export function Inspector({
               <p>
                 {uiEvents.length > 0
                   ? `${uiEvents.length} client UI action(s) confirmed`
-                  : run?.status === 'completed'
-                    ? 'Destination state verified'
-                    : 'Awaiting client confirmation'}
+                  : run.status === 'completed'
+                    ? steps.length === 0
+                      ? 'Existing service state validated'
+                      : 'Destination state verified'
+                    : 'No client verification recorded'}
               </p>
             </article>
             <article>
@@ -512,7 +580,9 @@ export function Inspector({
               <p>
                 {serverEvents.length > 0
                   ? `${serverEvents.length} server step(s) independently verified`
-                  : 'Pending server execution events'}
+                  : run.status === 'blocked'
+                    ? 'Execution prevented by policy'
+                    : 'No server steps verified'}
               </p>
             </article>
           </div>
@@ -526,16 +596,16 @@ export function Inspector({
               <dl className="inspector-meta">
                 <div>
                   <dt>Original objective</dt>
-                  <dd>{run?.intent.raw_text || interpreted?.raw_text || '—'}</dd>
+                  <dd>{run.intent.raw_text || interpreted?.raw_text || '—'}</dd>
                 </div>
                 <div>
                   <dt>Structured intent &amp; constraints</dt>
                   <dd className="mono">
-                    {run?.intent.objective || interpreted?.objective || '—'}
-                    {run?.intent.transaction_reference ? ` · ${run.intent.transaction_reference}` : ''}
-                    {run?.intent.time_range_days ? ` · ${run.intent.time_range_days}d` : ''}
-                    {Object.keys(run?.intent.filters || {}).length > 0
-                      ? ` · ${JSON.stringify(run?.intent.filters)}`
+                    {run.intent.objective || interpreted?.objective || '—'}
+                    {run.intent.transaction_reference ? ` · ${run.intent.transaction_reference}` : ''}
+                    {run.intent.time_range_days ? ` · ${run.intent.time_range_days}d` : ''}
+                    {Object.keys(run.intent.filters || {}).length > 0
+                      ? ` · ${JSON.stringify(run.intent.filters)}`
                       : ''}
                   </dd>
                 </div>
@@ -543,15 +613,13 @@ export function Inspector({
                   <dt>Starting context (when submitted)</dt>
                   <dd className="mono">{ctxLabel}</dd>
                 </div>
-                {run && (
-                  <div>
-                    <dt>Goal facts &amp; Run ID</dt>
-                    <dd className="mono">
-                      [{run.plan.goal_facts?.join(', ') || '—'}] · {run.id} ·{' '}
-                      {new Date(run.created_at).toLocaleString()}
-                    </dd>
-                  </div>
-                )}
+                <div>
+                  <dt>Goal facts &amp; Run ID</dt>
+                  <dd className="mono">
+                    [{run.plan.goal_facts?.join(', ') || '—'}] · {run.id} ·{' '}
+                    {new Date(run.created_at).toLocaleString()}
+                  </dd>
+                </div>
               </dl>
 
               {eliminated.length > 0 && (
@@ -585,11 +653,9 @@ export function Inspector({
             </div>
           </details>
 
-          {run && (
-            <button className="quiet audit-link" type="button" onClick={onOpenActivity}>
-              Open in Activity audit history
-            </button>
-          )}
+          <button className="quiet audit-link" type="button" onClick={onOpenActivity}>
+            Open in Activity audit history
+          </button>
         </div>
       )}
     </section>

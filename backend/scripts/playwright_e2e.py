@@ -197,9 +197,37 @@ def main() -> int:
             assert 'Specification' in comp.inner_text()
             print('TEST_C: PASS (manual 3-product comparison)')
 
-            # Test D: Parameterized product comparison from Overview
+            # Test CP08-A2: From Products (with prior selection active), "Find failed payments above 10,000/-" MUST navigate to Payments & filter >= 10,000
+            _submit_global_intent(page, 'Find failed payments above 10,000/-.')
+            page.wait_for_url(f'{FE_URL}/app/transactions', timeout=15000)
+            page.locator('[data-testid^="tx-row-"]').first.wait_for(state='visible', timeout=10000)
+            assert '/app/transactions' in page.url
+            assert 'Min ₹10,000' in page.locator('.page-surface').inner_text()
+            # Test CP08-A1: Rapidly switching selected payments updates drawer + resets ticket summary input cleanly
+            first_row = page.locator('tbody tr[data-testid^="tx-row-"]').nth(0)
+            second_row = page.locator('tbody tr[data-testid^="tx-row-"]').nth(1)
+            ref_1 = (first_row.get_attribute('data-testid') or '').replace('tx-row-', '')
+            ref_2 = (second_row.get_attribute('data-testid') or '').replace('tx-row-', '')
+            first_row.click()
+            page.locator('[data-testid="transaction-detail-panel"]').wait_for(state='visible', timeout=5000)
+            assert ref_1 in page.locator('[data-testid="transaction-detail-panel"]').inner_text()
+            second_row.click()
+            page.wait_for_function(
+                f"() => document.querySelector('[data-testid=\"transaction-detail-panel\"]')?.textContent?.includes('{ref_2}')",
+                timeout=5000,
+            )
+            inp_loc = page.locator('[data-testid="transaction-detail-panel"] input[type="text"]')
+            if inp_loc.count() > 0:
+                assert ref_2 in inp_loc.input_value(), f'Stale summary left in form for {ref_1} -> {ref_2}: {inp_loc.input_value()}'
+            print('TEST_CP08_A1_A2: PASS (Products -> filtered Payments >= ₹10,000 + entity switch isolation)')
+
+            # Test D: Parameterized product comparison from Overview + 2-product 75k comparison
             page.click('nav.nav-list button:has-text("Overview")')
             page.wait_for_url(f'{FE_URL}/app/overview', timeout=10000)
+            _submit_global_intent(page, 'Compare two laptops under 75k.')
+            page.wait_for_url(f'{FE_URL}/app/products', timeout=15000)
+            comp.wait_for(state='visible', timeout=15000)
+            assert comp.locator('thead th').count() == 3, f'Expected Specification + 2 product columns, got {comp.locator("thead th").count()}'
             _submit_global_intent(page, 'Compare three laptops under ₹80,000.')
             page.wait_for_url(f'{FE_URL}/app/products', timeout=15000)
             comp.wait_for(state='visible', timeout=15000)
@@ -213,13 +241,18 @@ def main() -> int:
             rep_panel = page.locator('[data-testid="report-summary-panel"]')
             rep_panel.wait_for(state='visible', timeout=10000)
             assert '2026-11-01 to 2026-11-30' in page.locator('.page-head h1').inner_text()
+            # Verify inclusive end-date input matches heading (2026-11-30, NOT 2026-12-01)
+            assert page.locator('input[aria-label="Report start date"]').input_value() == '2026-11-01'
+            assert page.locator('input[aria-label="Report end date"]').input_value() == '2026-11-30'
             with page.expect_download() as dl_info:
                 page.locator('[data-testid="export-csv-btn"]').click()
             dl = dl_info.value
             csv_text = Path(dl.path()).read_text(encoding='utf-8')
-            assert 'reference,customer_label' in csv_text
+            csv_rows = [ln for ln in csv_text.strip().splitlines() if ln]
+            assert 'reference,customer_label,amount_minor,amount_inr' in csv_rows[0]
+            assert len(csv_rows) - 1 == 337, f'Expected 337 CSV rows matching Nov report, got {len(csv_rows) - 1}'
             page.screenshot(path=str(SHOT_DIR / '06_reports.png'))
-            print('TEST_E_AND_F: PASS (2026-11-01 to 2026-11-30 + CSV downloaded)')
+            print('TEST_E_AND_F: PASS (2026-11-01 to 2026-11-30 inclusive + 337-row CSV matching dashboard)')
 
             # Test G: Cross-service ticket creation workflow (preview Cancel, then Approve -> Support + Activity check)
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
@@ -250,12 +283,13 @@ def main() -> int:
             assert 'No failed payments without support tickets' in page.locator('.intent-console .alert-banner').inner_text()
             print('TEST_H: PASS (zero eligible no-op)')
 
-            # Test K: Unknown entity clarification
+            # Test K + CP08-A3: Unknown entity clarification must clear prior successful receipt
             _submit_global_intent(page, 'Find why PAY-UNKNOWN-999 failed.')
             page.locator('.intent-console .alert-banner').wait_for(state='visible', timeout=15000)
             k_text = page.locator('.intent-console .alert-banner').inner_text().lower()
             assert any(kw in k_text for kw in ('not found', 'which payment', 'select one', 'valid reference')), f'Unexpected Test K text: {k_text}'
-            print('TEST_K: PASS (unknown entity clarification)')
+            assert 'tickets created' not in page.locator('.inspector').inner_text().lower()
+            print('TEST_K: PASS (unknown entity clarification + cleared prior receipt)')
 
             # Test L: Fault simulation + safe recovery via Inspector
             def _inject_fault(route):
@@ -281,16 +315,18 @@ def main() -> int:
             assert '/app/transactions' in page.url
             print('TEST_M: PASS (session persisted across reload)')
 
-            # Test N: Activity server_verified vs ui_confirmed distinction
-            page.click('nav.nav-list button:has-text("Activity")')
-            page.wait_for_url(f'{FE_URL}/app/history', timeout=10000)
+            # Test N + CP08-B3: Intent-enabled Activity + server_verified vs ui_confirmed distinction + Actor attribution
+            _submit_global_intent(page, 'Show my completed workflows today.')
+            page.wait_for_url(f'{FE_URL}/app/history', timeout=15000)
+            page.locator('button:has-text("View timeline")').first.wait_for(state='visible', timeout=10000)
+            assert 'Priya Nair' in page.locator('.page-surface table tbody').inner_text()
             page.locator('button:has-text("View timeline")').first.click()
             page.locator('.event-timeline').first.wait_for(state='visible', timeout=10000)
             hist_text = page.locator('.event-timeline').first.inner_text().lower()
             assert 'server verified' in hist_text or 'ui confirmed' in hist_text, f'Unexpected history text: {hist_text}'
             page.screenshot(path=str(SHOT_DIR / '09_activity.png'))
             page.locator('.drawer button[aria-label="Close"]').click()
-            print('TEST_N: PASS (distinct audit layers in Activity)')
+            print('TEST_N_AND_ACTIVITY_INTENT: PASS (intent-filtered Activity + distinct audit layers + Operator actor)')
 
             # Viewport & responsive overflow check across 1920, 1280, Tablet, Mobile + reduced-motion check
             for vw, vh in ((1920, 1080), (1280, 720), (768, 1024), (390, 844)):
@@ -313,13 +349,26 @@ def main() -> int:
             assert len(console_errors) == 0, f'Browser runtime/console errors detected: {console_errors}'
             print('TEST_VIEWPORT_RESPONSIVE_AND_REDUCED_MOTION: PASS')
 
-            # Test I: Viewer write denial
+            # Test I: Viewer write denial + personal Activity attribution
             _logout_ui(page)
             _login_ui(page, 'viewer@intentos.local')
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
             page.locator('.intent-console .alert-banner.danger').wait_for(state='visible', timeout=15000)
             assert 'read-only' in page.locator('.intent-console .alert-banner.danger').inner_text().lower()
-            print('TEST_I: PASS (viewer write denied)')
+            _submit_global_intent(page, 'Show work done by Priya today.')
+            page.locator('.intent-console .alert-banner.danger').wait_for(state='visible', timeout=15000)
+            print('TEST_I: PASS (viewer write denied + other member activity denied)')
+
+            # Test Admin Workspace Activity attribution
+            _logout_ui(page)
+            _login_ui(page, 'admin@intentos.local')
+            page.click('nav.nav-list button:has-text("Activity")')
+            page.wait_for_url(f'{FE_URL}/app/history', timeout=10000)
+            page.locator('button:has-text("Workspace activity")').click()
+            page.wait_for_timeout(1200)
+            ws_act_text = page.locator('.page-surface table tbody').inner_text()
+            assert 'Priya Nair' in ws_act_text and 'Rohan Verma' in ws_act_text, f'Expected distinct Operator + Viewer actors in admin workspace audit: {ws_act_text[:300]}'
+            print('TEST_CP08_ADMIN_WORKSPACE_AUDIT: PASS')
 
             # Test J: Isolated workspace denial
             _logout_ui(page)

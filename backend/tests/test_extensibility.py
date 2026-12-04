@@ -6,7 +6,7 @@ from app.registry import ActionSpec, SERVICE_REGISTRY, ServiceDefinition
 
 
 def test_builtin_service_registry_covers_four_services() -> None:
-    assert set(SERVICE_REGISTRY.keys()) == {'products', 'transactions', 'tickets', 'reports'}
+    assert set(SERVICE_REGISTRY.keys()) == {'products', 'transactions', 'tickets', 'reports', 'history'}
     for service_id, svc in SERVICE_REGISTRY.items():
         assert svc.service_id == service_id
         assert len(svc.supported_objectives) >= 1

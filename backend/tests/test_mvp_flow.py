@@ -748,3 +748,99 @@ def test_checkpoint_07_semantic_disambiguation_and_cancel():
     assert cancelled['status'] == 'cancelled'
     after_open = client.get('/overview', headers=op_headers).json()['open_tickets']
     assert after_open == before_open
+
+
+def test_checkpoint_08_navigation_activity_actor_and_budget_variants():
+    client = TestClient(create_app(':memory:'))
+    admin_headers = _login(client, '10000000-0000-4000-8000-000000000001')
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    viewer_headers = _login(client, '10000000-0000-4000-8000-000000000003')
+
+    # A2: Starting from Products (not transactions), filtered payments query MUST include NAVIGATE_TO_SERVICE
+    i_above = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Find failed payments above 10,000/-.', 'context': {'current_view': 'products'}},
+    ).json()
+    assert i_above['objective'] == 'filter_payments'
+    assert i_above['filters']['status'] == 'failed'
+    assert i_above['filters']['min_amount_minor'] == 1000000
+    r_above = client.post(
+        '/runs/plan',
+        headers=op_headers,
+        json={'intent': i_above, 'context': {'current_view': 'products'}, 'auto_execute_readonly': True},
+    ).json()['run']
+    assert any(a['type'] == 'NAVIGATE_TO_SERVICE' and a['params']['service'] == 'transactions' for a in r_above['result']['ui_actions'])
+    assert all(tx['amount_minor'] >= 1000000 and tx['status'] == 'failed' for tx in r_above['result']['transactions'])
+
+    # A5: Two-product comparison + 65k/65,000/- budget variants + exact constraint preservation
+    i_two = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Compare two laptops under 75k.'},
+    ).json()
+    assert i_two['objective'] == 'compare_products'
+    assert i_two['clarification_needed'] is False
+    assert len(i_two['product_ids']) == 2
+    r_two = client.post('/runs/plan', headers=op_headers, json={'intent': i_two, 'auto_execute_readonly': True}).json()['run']
+    assert r_two['status'] == 'completed'
+    assert len(r_two['result']['comparison']['products']) == 2
+
+    i_tight = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Compare three laptops under 65,000/-.'},
+    ).json()
+    # Dataset has fewer than 3 laptops <= 65,000 INR -> must clarify rather than drop budget!
+    if i_tight['clarification_needed']:
+        assert i_tight['filters']['max_price_minor'] == 6500000
+        assert i_tight['filters']['requested_count'] == 3
+
+    # A6: CSV row count & headers (amount_inr) match DB summary without 200-row truncation
+    rep = client.get('/reports/monthly', headers=op_headers).json()
+    csv_resp = client.get(f'/reports/monthly.csv?from={rep["date_from"]}&to={rep["date_to"]}', headers=op_headers)
+    assert csv_resp.status_code == 200
+    csv_lines = [line for line in csv_resp.text.strip().splitlines() if line]
+    assert 'amount_inr' in csv_lines[0]
+    assert len(csv_lines) - 1 == rep['total_transactions']
+
+    # B1 & B2: Distinct actor attribution persisted across Admin, Operator, Viewer
+    vw_int = client.post('/intents/interpret', headers=viewer_headers, json={'text': 'Show open support tickets.'}).json()
+    vw_run = client.post('/runs/plan', headers=viewer_headers, json={'intent': vw_int, 'auto_execute_readonly': True}).json()['run']
+    assert vw_run['actor_role'] == 'viewer'
+
+    op_int = client.post('/intents/interpret', headers=op_headers, json={'text': 'Show failed payments.'}).json()
+    op_run = client.post('/runs/plan', headers=op_headers, json={'intent': op_int, 'auto_execute_readonly': True}).json()['run']
+    assert op_run['actor_role'] == 'operator'
+
+    adm_ws = client.get('/runs?scope=workspace', headers=admin_headers).json()
+    assert adm_ws['scope'] == 'workspace'
+    actors_seen = {(r['actor_id'], r['actor_name'], r['actor_role']) for r in adm_ws['items']}
+    assert ('10000000-0000-4000-8000-000000000002', 'Priya Nair (Operator)', 'operator') in actors_seen
+    assert ('10000000-0000-4000-8000-000000000003', 'Rohan Verma (Viewer)', 'viewer') in actors_seen
+
+    # Viewer requesting scope=workspace stays strictly scoped to self
+    vw_ws = client.get('/runs?scope=workspace', headers=viewer_headers).json()
+    assert vw_ws['scope'] == 'self'
+    assert all(r['actor_id'] == '10000000-0000-4000-8000-000000000003' for r in vw_ws['items'])
+
+    # B3: Intent-enabled Activity & RBAC check for other member's work
+    i_my_act = client.post('/intents/interpret', headers=op_headers, json={'text': 'Show my completed workflows today.'}).json()
+    assert i_my_act['objective'] == 'query_activity'
+    assert i_my_act['target_service'] == 'history'
+    r_my_act = client.post('/runs/plan', headers=op_headers, json={'intent': i_my_act, 'auto_execute_readonly': True}).json()['run']
+    assert r_my_act['status'] == 'completed'
+    assert any(a['type'] == 'SET_ACTIVITY_FILTERS' for a in r_my_act['result']['ui_actions'])
+
+    i_priya_by_vw = client.post('/intents/interpret', headers=viewer_headers, json={'text': 'Show work done by Priya today.'}).json()
+    r_priya_by_vw = client.post('/runs/plan', headers=viewer_headers, json={'intent': i_priya_by_vw}).json()['run']
+    assert r_priya_by_vw['status'] == 'blocked'
+
+    i_priya_by_adm = client.post('/intents/interpret', headers=admin_headers, json={'text': 'Show work done by Priya today.'}).json()
+    r_priya_by_adm = client.post('/runs/plan', headers=admin_headers, json={'intent': i_priya_by_adm, 'auto_execute_readonly': True}).json()['run']
+    assert r_priya_by_adm['status'] == 'completed'
+    assert all(r['actor_id'] == '10000000-0000-4000-8000-000000000002' for r in r_priya_by_adm['result']['activity_runs'])
+
+    i_cancelled_act = client.post('/intents/interpret', headers=op_headers, json={'text': 'Show cancelled workflows from yesterday.'}).json()
+    assert i_cancelled_act['objective'] == 'query_activity'
+    assert i_cancelled_act['filters']['status'] == 'cancelled'

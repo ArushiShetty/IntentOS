@@ -24,6 +24,8 @@ ALLOWLISTED_UI_ACTIONS = frozenset({
     'OPEN_REPORT',
     'OPEN_SUPPORT',
     'SELECT_TICKETS',
+    'OPEN_ACTIVITY',
+    'SET_ACTIVITY_FILTERS',
     'finalize_support_handoff',
 })
 
@@ -34,8 +36,9 @@ def execute_run(
     repo: Any,
     idempotency_key: str | None = None,
     simulate_transient_failure: bool = False,
+    preloaded_run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    run = repo.get_run(actor.workspace_id, run_id)
+    run = preloaded_run or repo.get_run(actor.workspace_id, run_id)
     if not run:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
 
@@ -95,31 +98,33 @@ def execute_run(
         'report': None,
         'products': [],
         'comparison': None,
+        'activity_runs': [],
+        'activity_total': 0,
         'ui_actions': [],
     }
 
+    planned_names = {s.get('name') for s in plan_obj.get('steps', [])}
     target_tx_ids = plan_obj.get('target_transaction_ids') or []
     if target_tx_ids and intent.get('objective') in ('investigate_payment', 'open_linked_ticket'):
-        state_bag['transaction'] = repo.get_transaction(actor.workspace_id, target_tx_ids[0])
-        state_bag['related_ticket'] = repo.get_ticket_by_transaction(actor.workspace_id, target_tx_ids[0])
+        if 'fetch_transaction_by_id' not in planned_names:
+            state_bag['transaction'] = repo.get_transaction(actor.workspace_id, target_tx_ids[0])
+            if 'fetch_related_ticket' not in planned_names:
+                state_bag['related_ticket'] = repo.get_ticket_by_transaction(actor.workspace_id, target_tx_ids[0])
 
+    pending_events: list[tuple[str, str, dict[str, Any]]] = []
     try:
         for step in plan_obj.get('steps', []):
             action_name = step['name']
             action_type = step.get('action_type') or SPEC_BY_NAME[action_name].action_type
 
-            if simulate_transient_failure and action_name in ('fetch_transactions', 'query_unresolved_failed', 'fetch_selected_products', 'aggregate_monthly_report'):
+            if simulate_transient_failure and action_name in ('fetch_transactions', 'query_unresolved_failed', 'fetch_selected_products', 'aggregate_monthly_report', 'fetch_activity_runs'):
                 if is_production_mode() or actor.workspace_id != DEMO_WORKSPACE_ID:
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail='Fault simulation is disabled in production and restricted to the demo workspace.',
                     )
-                repo.add_run_event(
-                    run_id,
-                    action_name,
-                    'failed',
-                    {'layer': 'server_data', 'error': 'Simulated transient read timeout.', 'retry_allowed': True},
-                )
+                pending_events.append((action_name, 'failed', {'layer': 'server_data', 'error': 'Simulated transient read timeout.', 'retry_allowed': True}))
+                repo.add_run_events_batch(run_id, pending_events)
                 finished = repo.finish_run(
                     actor.workspace_id,
                     run_id,
@@ -132,17 +137,13 @@ def execute_run(
                 ui_cmd = _build_ui_action(action_name, intent, state_bag)
                 if ui_cmd is not None:
                     state_bag['ui_actions'].append(ui_cmd)
-                    repo.add_run_event(
-                        run_id,
-                        action_name,
-                        'dispatched_to_client',
-                        {'layer': 'client_ui', 'params': ui_cmd['params']},
-                    )
+                    pending_events.append((action_name, 'dispatched_to_client', {'layer': 'client_ui', 'params': ui_cmd['params']}))
             else:
                 detail = _execute_step(action_name, actor, repo, intent, plan_obj, state_bag)
                 detail['layer'] = 'server_data'
-                repo.add_run_event(run_id, action_name, 'server_verified', detail)
+                pending_events.append((action_name, 'server_verified', detail))
 
+        repo.add_run_events_batch(run_id, pending_events)
         result_payload = _build_result_payload(intent, state_bag)
         finished = repo.finish_run(actor.workspace_id, run_id, 'completed', result_payload)
         return {'run': finished, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
@@ -150,7 +151,8 @@ def execute_run(
     except HTTPException:
         raise
     except Exception as exc:
-        repo.add_run_event(run_id, 'executor', 'failed', {'layer': 'server_data', 'error': str(exc)})
+        pending_events.append(('executor', 'failed', {'layer': 'server_data', 'error': str(exc)}))
+        repo.add_run_events_batch(run_id, pending_events)
         finished = repo.finish_run(actor.workspace_id, run_id, 'failed', {'error': str(exc)})
         return {'run': finished, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
@@ -173,14 +175,14 @@ def acknowledge_ui_actions(
         s['name'] for s in run['plan'].get('steps', [])
         if s.get('action_type') == 'ui' or s['name'] in ALLOWLISTED_UI_ACTIONS
     ]
+    ack_batch: list[tuple[str, str, dict[str, Any]]] = []
     for action_name in confirmed_actions:
         if action_name not in ALLOWLISTED_UI_ACTIONS or action_name not in planned_ui:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f'Unexpected UI action acknowledgement: {action_name}',
             )
-        repo.add_run_event(
-            run_id,
+        ack_batch.append((
             action_name,
             'ui_confirmed',
             {
@@ -189,7 +191,8 @@ def acknowledge_ui_actions(
                 'selected_transaction_id': selected_transaction_id,
                 'detail_open': detail_open,
             },
-        )
+        ))
+    repo.add_run_events_batch(run_id, ack_batch)
     return {'run': run, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
 
@@ -275,6 +278,24 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
             'params': {
                 'ticket_ids': selected_ids,
                 'selected_ticket_id': selected_ids[0] if len(selected_ids) == 1 else None,
+            },
+        }
+
+    if action_name == 'OPEN_ACTIVITY':
+        return {'type': 'OPEN_ACTIVITY', 'params': {'scope': filters.get('scope') or 'self'}}
+
+    if action_name == 'SET_ACTIVITY_FILTERS':
+        return {
+            'type': 'SET_ACTIVITY_FILTERS',
+            'params': {
+                'scope': filters.get('scope') or 'self',
+                'status': filters.get('status') or 'all',
+                'source': filters.get('source') or 'all',
+                'actor_id': filters.get('actor_id') or '',
+                'actor_label': filters.get('actor_label') or '',
+                'date_from': filters.get('date_from') or '',
+                'date_to': filters.get('date_to') or '',
+                'period_label': filters.get('period_label') or '',
             },
         }
 
@@ -458,10 +479,33 @@ def _execute_step(
     if action_name == 'fetch_selected_products':
         pids = intent.get('product_ids') or []
         products = repo.get_products_by_ids(ws_id, pids)
-        if len(products) != 3:
-            raise RuntimeError('Expected 3 valid workspace products for comparison.')
+        if len(products) not in (2, 3):
+            raise RuntimeError('Expected 2 or 3 valid workspace products for comparison.')
         bag['products'] = products
         return {'product_count': len(products), 'skus': [p['sku'] for p in products]}
+
+    if action_name == 'fetch_activity_runs':
+        requested_scope = filters.get('scope') or 'self'
+        if actor.role != 'admin':
+            actor_scope: str | None = actor.user_id
+            effective_scope = 'self'
+        else:
+            actor_scope = filters.get('actor_id') or (actor.user_id if requested_scope == 'self' else None)
+            effective_scope = requested_scope
+        runs_rows, total_runs = repo.list_runs_with_count(
+            ws_id,
+            actor_id=actor_scope,
+            status=filters.get('status'),
+            source=filters.get('source'),
+            objective=filters.get('objective'),
+            from_iso=filters.get('date_from'),
+            to_iso=filters.get('date_to'),
+            limit=50,
+            offset=0,
+        )
+        bag['activity_runs'] = runs_rows
+        bag['activity_total'] = total_runs
+        return {'count': len(runs_rows), 'total_count': total_runs, 'scope': effective_scope}
 
     if action_name == 'compare_products_matrix':
         products = bag.get('products') or []
@@ -512,4 +556,11 @@ def _build_result_payload(intent: dict[str, Any], bag: dict[str, Any]) -> dict[s
         return {**base, 'report': bag.get('report')}
     if obj == 'compare_products':
         return {**base, 'comparison': bag.get('comparison')}
+    if obj == 'query_activity':
+        return {
+            **base,
+            'activity_runs': bag.get('activity_runs') or [],
+            'activity_total': bag.get('activity_total', 0),
+            'filters': intent.get('filters') or {},
+        }
     return base

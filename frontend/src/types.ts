@@ -2,6 +2,23 @@ export type Role = 'admin' | 'operator' | 'viewer';
 
 export type NavTab = 'overview' | 'intent' | 'products' | 'transactions' | 'tickets' | 'reports' | 'history';
 
+export interface WorkspaceMember {
+  user_id: string;
+  email: string;
+  name: string;
+  role: Role;
+}
+
+export interface ActivityFilters {
+  scope: 'self' | 'workspace';
+  status: string;
+  source: 'all' | 'intent' | 'manual';
+  actorId: string;
+  search: string;
+  dateFrom: string;
+  dateTo: string;
+}
+
 export interface DemoUser {
   id: string;
   email: string;
@@ -128,6 +145,7 @@ export interface StructuredIntent {
     | 'resolve_ticket'
     | 'monthly_report'
     | 'compare_products'
+    | 'query_activity'
     | 'unsupported';
   target_entities: string[];
   transaction_id: string | null;
@@ -159,7 +177,9 @@ export type UiActionType =
   | 'SET_REPORT_DATE_RANGE'
   | 'OPEN_REPORT'
   | 'OPEN_SUPPORT'
-  | 'SELECT_TICKETS';
+  | 'SELECT_TICKETS'
+  | 'OPEN_ACTIVITY'
+  | 'SET_ACTIVITY_FILTERS';
 
 export interface UiActionCommand {
   type: UiActionType;
@@ -169,6 +189,9 @@ export interface UiActionCommand {
 export interface TransactionFilters {
   status: 'all' | 'failed' | 'succeeded' | 'pending';
   search: string;
+  minAmountInr?: string;
+  dateFrom?: string;
+  dateTo?: string;
 }
 
 export interface PlanStep {
@@ -219,6 +242,7 @@ export interface RunRecord {
   actor_id: string;
   actor_name?: string;
   actor_email?: string;
+  actor_role?: Role | string;
   intent: StructuredIntent;
   plan: WorkflowPlan;
   plan_hash?: string;

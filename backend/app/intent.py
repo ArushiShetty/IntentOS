@@ -82,9 +82,10 @@ class GeminiIntentExtraction(BaseModel):
         'resolve_ticket',
         'monthly_report',
         'compare_products',
+        'query_activity',
         'unsupported',
     ]
-    target_service: Literal['transactions', 'products', 'tickets', 'reports', 'unknown'] = 'unknown'
+    target_service: Literal['transactions', 'products', 'tickets', 'reports', 'history', 'unknown'] = 'unknown'
     target_entities: list[str] = Field(default_factory=list)
     transaction_reference: str | None = None
     status_filter: Literal['all', 'failed', 'succeeded', 'pending', 'open', 'resolved'] | None = None
@@ -116,9 +117,10 @@ class StructuredIntent(BaseModel):
         'resolve_ticket',
         'monthly_report',
         'compare_products',
+        'query_activity',
         'unsupported',
     ]
-    target_service: Literal['transactions', 'products', 'tickets', 'reports', 'unknown'] = 'unknown'
+    target_service: Literal['transactions', 'products', 'tickets', 'reports', 'history', 'unknown'] = 'unknown'
     target_entities: list[str] = Field(default_factory=list)
     transaction_id: str | None = None
     transaction_reference: str | None = None
@@ -138,8 +140,8 @@ class StructuredIntent(BaseModel):
 
 _REF_PATTERN = re.compile(r'\b([A-Z]{2,8}-[A-Z0-9]{2,12}-\d+)\b', re.IGNORECASE)
 _DAYS_PATTERN = re.compile(r'\b(\d{1,3}|seven)\s*days?\b', re.IGNORECASE)
-_PRICE_PATTERN = re.compile(r'(?:under|below|less than|<=?)\s*[₹rs.\s]*(\d[\d,]*)', re.IGNORECASE)
-_MIN_AMOUNT_PATTERN = re.compile(r'(?:above|over|greater than|more than|>=?)\s*[₹rs.\s]*(\d[\d,]*)', re.IGNORECASE)
+_PRICE_PATTERN = re.compile(r'(?:under|below|less than|<=?)\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?(?:/-)?', re.IGNORECASE)
+_MIN_AMOUNT_PATTERN = re.compile(r'(?:above|over|greater than|more than|>=?)\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?(?:/-)?', re.IGNORECASE)
 _MONTH_YEAR_PATTERN = re.compile(
     r'\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(20\d{2})\b',
     re.IGNORECASE,
@@ -148,11 +150,24 @@ _MERCHANT_PATTERN = re.compile(
     r'\b(?:from|merchant)\s+([a-z0-9][a-z0-9\s&\.\-]{1,40}?)(?:\s+(?:above|over|below|under|greater|more|in\s+the\s+last|from\s+the\s+last|last|previous|past)|$)',
     re.IGNORECASE,
 )
+_WORK_BY_PATTERN = re.compile(
+    r'\b(?:work\s+done\s+by|activity\s+(?:by|for)|workflows?\s+(?:by|for))\s+([a-z][a-z0-9\s\.\-@]{1,40}?)(?:\s+(?:today|yesterday|this\s+week|in\s+the\s+last|last\s+\d+\s+days?)|$)',
+    re.IGNORECASE,
+)
 _GENAI_CLIENTS: dict[str, genai.Client] = {}
 
 
 def _parse_days_match(raw: str) -> int:
     return 7 if raw.lower() == 'seven' else int(raw)
+
+
+def _parse_inr_match(match: re.Match[str] | None) -> int | None:
+    if not match:
+        return None
+    val = float(match.group(1).replace(',', ''))
+    if match.group(2) and match.group(2).lower() == 'k':
+        val *= 1000.0
+    return int(round(val * 100))
 
 
 def _get_genai_client(api_key: str) -> genai.Client:
@@ -253,9 +268,71 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'unsupported_reason': 'That product category is not available in the catalogue. Supported categories: Laptop, Payment Gateway, Treasury & Payouts, POS & Hardware.',
         }
 
+    if (
+        ('workflow' in lower or 'workflows' in lower or 'activity' in lower or 'audit' in lower or 'work done by' in lower)
+        and not ref_match
+        and 'compare' not in lower
+        and 'report' not in lower
+    ):
+        act_status = (
+            'completed'
+            if ('completed' in lower or 'verified' in lower)
+            else (
+                'failed'
+                if 'failed' in lower
+                else (
+                    'cancelled'
+                    if 'cancelled' in lower or 'canceled' in lower
+                    else (
+                        'blocked'
+                        if 'blocked' in lower
+                        else ('planned' if ('awaiting' in lower or 'pending' in lower) else 'all')
+                    )
+                )
+            )
+        )
+        act_source = 'manual' if 'manual' in lower else ('intent' if 'intent' in lower else 'all')
+        act_filters: dict[str, Any] = {'status': act_status, 'source': act_source}
+        if 'today' in lower:
+            today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            tomorrow_start = today_start + timedelta(days=1)
+            act_filters.update({'date_from': today_start.isoformat(), 'date_to': tomorrow_start.isoformat(), 'period_label': 'Today'})
+        elif 'yesterday' in lower:
+            today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            yest_start = today_start - timedelta(days=1)
+            act_filters.update({'date_from': yest_start.isoformat(), 'date_to': today_start.isoformat(), 'period_label': 'Yesterday'})
+        elif 'this week' in lower or 'last week' in lower:
+            end_dt = datetime.now(timezone.utc) + timedelta(days=1)
+            start_dt = end_dt - timedelta(days=8)
+            act_filters.update({'date_from': start_dt.isoformat(), 'date_to': end_dt.isoformat(), 'period_label': 'This week'})
+        elif days_match:
+            days = _parse_days_match(days_match.group(1))
+            end_dt = datetime.now(timezone.utc) + timedelta(days=1)
+            start_dt = end_dt - timedelta(days=days + 1)
+            act_filters.update({'date_from': start_dt.isoformat(), 'date_to': end_dt.isoformat(), 'period_label': f'Last {days} days'})
+
+        by_match = _WORK_BY_PATTERN.search(text)
+        if by_match:
+            act_filters['actor_query'] = by_match.group(1).strip().rstrip('.!?')
+            act_filters['scope'] = 'workspace'
+        elif 'workspace' in lower or 'team' in lower or 'all users' in lower:
+            act_filters['scope'] = 'workspace'
+        else:
+            act_filters['scope'] = 'self'
+
+        return {
+            'objective': 'query_activity',
+            'target_service': 'history',
+            'target_entities': ['runs'],
+            'filters': act_filters,
+            'write_intent': False,
+            'required_outputs': ['activity_runs'],
+        }
+
     if 'laptop' in lower and 'compare' in lower:
-        max_price_minor = int(price_match.group(1).replace(',', '')) * 100 if price_match else None
+        max_price_minor = _parse_inr_match(price_match)
         avail = 'in_stock' if ('available' in lower or 'in stock' in lower) else None
+        req_count = 2 if ('two' in lower or re.search(r'\b2\b', lower)) else (3 if ('three' in lower or re.search(r'\b3\b', lower)) else None)
         return {
             'objective': 'compare_products',
             'target_service': 'products',
@@ -264,24 +341,38 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
                 'category': 'Laptop',
                 **({'availability': avail} if avail else {}),
                 **({'max_price_minor': max_price_minor} if max_price_minor else {}),
+                **({'expected_count': req_count} if req_count else {}),
                 'sort_by': 'price_asc',
             },
             'write_intent': False,
             'required_outputs': ['product_comparison'],
         }
 
-    if lower in (
-        'compare these three products',
-        'compare 3 products',
-        'compare products',
-        'compare these products by price',
-        'show my selected products side by side',
+    if (
+        lower in (
+            'compare these three products',
+            'compare these two products',
+            'compare 3 products',
+            'compare 2 products',
+            'compare products',
+            'compare these products by price',
+            'show my selected products side by side',
+        )
+        or ('compare' in lower and 'product' in lower and not any(w in lower for w in ('phone', 'smartphone', 'tablet', 'monitor', 'server')))
     ):
+        max_price_minor = _parse_inr_match(price_match)
+        avail = 'in_stock' if ('available' in lower or 'in stock' in lower) else None
+        req_count = 2 if ('two' in lower or re.search(r'\b2\b', lower)) else (3 if ('three' in lower or re.search(r'\b3\b', lower)) else None)
         return {
             'objective': 'compare_products',
             'target_service': 'products',
             'target_entities': ['products'],
-            'filters': {'sort_by': 'price_asc'} if 'by price' in lower else {},
+            'filters': {
+                **({'availability': avail} if avail else {}),
+                **({'max_price_minor': max_price_minor} if max_price_minor else {}),
+                **({'expected_count': req_count} if req_count else {}),
+                **({'sort_by': 'price_asc'} if ('by price' in lower or max_price_minor) else {}),
+            },
             'write_intent': False,
             'required_outputs': ['product_comparison'],
         }
@@ -487,11 +578,8 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
     if has_ticket_verb and 'ticket' in lower and ('these payment' in lower or 'those transaction' in lower or 'those payment' in lower):
         inherited = dict(context.active_filters or {})
         days = _parse_days_match(days_match.group(1)) if days_match else (inherited.get('time_range_days') or 7)
-        min_minor = (
-            int(min_amt_match.group(1).replace(',', '')) * 100
-            if min_amt_match
-            else inherited.get('min_amount_minor')
-        )
+        parsed_min = _parse_inr_match(min_amt_match)
+        min_minor = parsed_min if parsed_min is not None else inherited.get('min_amount_minor')
         return {
             'objective': 'triage_failed_payments',
             'target_service': 'tickets',
@@ -508,7 +596,7 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
 
     if has_ticket_verb and ('ticket' in lower or 'support case' in lower) and ('failed' in lower or 'without' in lower or 'eligible' in lower):
         days = _parse_days_match(days_match.group(1)) if days_match else 7
-        min_minor = int(min_amt_match.group(1).replace(',', '')) * 100 if min_amt_match else None
+        min_minor = _parse_inr_match(min_amt_match)
         return {
             'objective': 'triage_failed_payments',
             'target_service': 'tickets',
@@ -535,11 +623,8 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             if 'failed' in lower
             else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else inherited.get('status', 'all'))
         )
-        min_minor = (
-            int(min_amt_match.group(1).replace(',', '')) * 100
-            if min_amt_match
-            else inherited.get('min_amount_minor')
-        )
+        parsed_min = _parse_inr_match(min_amt_match)
+        min_minor = parsed_min if parsed_min is not None else inherited.get('min_amount_minor')
         days = (
             _parse_days_match(days_match.group(1))
             if days_match
@@ -592,8 +677,9 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
         )
         days = 7 if 'last week' in lower else (_parse_days_match(days_match.group(1)) if days_match else None)
         extra_filters: dict[str, Any] = {'status': status}
-        if min_amt_match:
-            extra_filters['min_amount_minor'] = int(min_amt_match.group(1).replace(',', '')) * 100
+        min_minor = _parse_inr_match(min_amt_match)
+        if min_minor is not None:
+            extra_filters['min_amount_minor'] = min_minor
         if failure_code_search:
             extra_filters['search'] = failure_code_search
         else:
@@ -758,6 +844,8 @@ def interpret_intent(
     context: IntentContextInput,
     repo: Any,
     workspace_id: str,
+    actor_user_id: str | None = None,
+    actor_role: str | None = None,
 ) -> StructuredIntent:
     """Interpret user objective via fast path or Gemini, then validate entities against DB."""
     cleaned = text.strip()
@@ -945,9 +1033,47 @@ def interpret_intent(
             filters['period'] = 'previous_calendar_month'
         candidate['filters'] = filters
 
+    if obj == 'query_activity':
+        candidate['transaction_id'] = None
+        candidate['transaction_reference'] = None
+        act_filters = dict(candidate.get('filters') or {})
+        actor_query = (act_filters.get('actor_query') or '').strip()
+        if actor_query:
+            members = repo.list_workspace_members(workspace_id)
+            q_low = actor_query.lower()
+            matches = [
+                m for m in members
+                if q_low in (m.get('name') or '').lower() or q_low in (m.get('email') or '').lower()
+            ]
+            if len(matches) == 0:
+                candidate['clarification_needed'] = True
+                candidate['clarification_type'] = 'general'
+                candidate['clarification_question'] = (
+                    f'No workspace member matched "{actor_query}". Specify an authorized member name or view your own activity.'
+                )
+            elif len(matches) > 1:
+                names = ', '.join(m['name'] for m in matches[:4])
+                candidate['clarification_needed'] = True
+                candidate['clarification_type'] = 'general'
+                candidate['clarification_question'] = (
+                    f'Multiple workspace members match "{actor_query}" ({names}). Please clarify which member.'
+                )
+            else:
+                matched_member = matches[0]
+                if actor_role and actor_role != 'admin' and actor_user_id and matched_member['user_id'] != actor_user_id:
+                    act_filters['permission_denied_actor'] = matched_member['name']
+                else:
+                    act_filters['actor_id'] = matched_member['user_id']
+                    act_filters['actor_label'] = matched_member['name']
+        elif act_filters.get('scope') == 'workspace' and actor_role and actor_role != 'admin':
+            act_filters['permission_denied_scope'] = True
+        candidate['filters'] = act_filters
+
     if obj == 'compare_products':
         filters = dict(candidate.get('filters') or {})
         selected_ids = list(dict.fromkeys(context.product_ids))
+        req_count = filters.get('expected_count')
+        target_cap = req_count if req_count in (2, 3) else 3
 
         if filters.get('category') or filters.get('max_price_minor') or filters.get('availability'):
             matched = repo.list_products(
@@ -958,34 +1084,57 @@ def interpret_intent(
                 sort_by=filters.get('sort_by') or 'price_asc',
                 limit=10,
             )
-            selected_ids = [p['id'] for p in matched[:3]]
-            if len(selected_ids) < 3:
+            selected_ids = [p['id'] for p in matched[:target_cap]]
+            min_required = req_count if req_count in (2, 3) else 2
+            if len(selected_ids) < min_required:
+                candidate['clarification_needed'] = True
+                candidate['clarification_type'] = 'select_products'
+                filters['available_count'] = len(matched)
+                filters['requested_count'] = req_count or 3
+                if len(matched) >= 2:
+                    candidate['clarification_question'] = (
+                        f'Found {len(matched)} matching product(s) under your constraints, fewer than the {filters["requested_count"]} requested. '
+                        f'You can compare the {len(matched)} available products, adjust your budget, or cancel.'
+                    )
+                else:
+                    candidate['clarification_question'] = (
+                        f'Found only {len(matched)} matching product(s) under your current constraints. Adjust budget/category or cancel.'
+                    )
+                candidate['filters'] = filters
+                candidate['product_ids'] = selected_ids
+            else:
+                filters['expected_count'] = len(selected_ids)
+                candidate['filters'] = filters
+                candidate['product_ids'] = selected_ids
+                candidate['clarification_needed'] = False
+                candidate['clarification_type'] = None
+                candidate['clarification_question'] = None
+        else:
+            if not selected_ids:
+                all_products = repo.list_products(workspace_id, limit=100)
+                lower = cleaned.lower()
+                named = [n.lower() for n in candidate.get('product_names') or []]
+                for p in all_products:
+                    if p['name'].lower() in lower or p['sku'].lower() in lower or any(n in p['name'].lower() for n in named):
+                        selected_ids.append(p['id'])
+            if req_count in (2, 3) and len(selected_ids) > req_count:
+                selected_ids = selected_ids[:req_count]
+            min_required = req_count if req_count in (2, 3) else 2
+            if len(selected_ids) < min_required or len(selected_ids) > 3:
                 candidate['clarification_needed'] = True
                 candidate['clarification_type'] = 'select_products'
                 candidate['clarification_question'] = (
-                    f'Found only {len(selected_ids)} matching product(s). Please select 3 products to compare.'
+                    candidate.get('clarification_question')
+                    or f'Select {req_count if req_count in (2, 3) else "2 to 3"} products from the catalogue to compare ({len(selected_ids)} selected).'
                 )
-        elif not selected_ids:
-            all_products = repo.list_products(workspace_id, limit=100)
-            lower = cleaned.lower()
-            named = [n.lower() for n in candidate.get('product_names') or []]
-            for p in all_products:
-                if p['name'].lower() in lower or p['sku'].lower() in lower or any(n in p['name'].lower() for n in named):
-                    selected_ids.append(p['id'])
-
-        if len(selected_ids) != 3:
-            candidate['clarification_needed'] = True
-            candidate['clarification_type'] = 'select_products'
-            candidate['clarification_question'] = (
-                candidate.get('clarification_question')
-                or f'Select 3 products from the Products catalogue to compare ({len(selected_ids)} selected).'
-            )
-            candidate['product_ids'] = selected_ids
-        else:
-            candidate['product_ids'] = selected_ids
-            candidate['clarification_needed'] = False
-            candidate['clarification_type'] = None
-            candidate['clarification_question'] = None
+                candidate['product_ids'] = selected_ids
+            else:
+                filters['expected_count'] = len(selected_ids)
+                candidate['filters'] = filters
+                candidate['product_ids'] = selected_ids
+                candidate['clarification_needed'] = False
+                candidate['clarification_type'] = None
+                candidate['clarification_question'] = None
 
     candidate.pop('product_names', None)
     candidate.pop('from_ticket_id', None)

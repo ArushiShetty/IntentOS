@@ -363,7 +363,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
         days: int | None,
     ) -> tuple[str, str, str]:
         if from_iso and to_iso:
-            return from_iso, to_iso, f'{from_iso[:10]} to {to_iso[:10]}'
+            try:
+                end_dt = datetime.fromisoformat(to_iso[:10]).date() - timedelta(days=1)
+                return from_iso, to_iso, f'{from_iso[:10]} to {end_dt.isoformat()}'
+            except ValueError:
+                return from_iso, to_iso, f'{from_iso[:10]} to {to_iso[:10]}'
         if days is not None:
             end_dt = datetime.now(timezone.utc)
             start_dt = end_dt - timedelta(days=days)
@@ -401,15 +405,23 @@ def create_app(db_path: str | None = None) -> FastAPI:
         actor: ActorContext = Depends(get_actor),
     ) -> StreamingResponse:
         date_from, date_to, _ = _resolve_report_bounds(from_iso, to_iso, days)
-        txs = repo.list_transactions(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200)
+        txs: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            batch = repo.list_transactions(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200, offset=offset)
+            txs.extend(batch)
+            if len(batch) < 200 or len(txs) >= 20000:
+                break
+            offset += 200
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(['reference', 'customer_label', 'amount_minor', 'currency', 'status', 'failure_code', 'ticket_status', 'created_at'])
+        writer.writerow(['reference', 'customer_label', 'amount_minor', 'amount_inr', 'currency', 'status', 'failure_code', 'ticket_status', 'created_at'])
         for tx in txs:
             writer.writerow([
                 tx['reference'],
                 tx['customer_label'],
                 tx['amount_minor'],
+                f"{tx['amount_minor'] / 100:.2f}",
                 tx['currency'],
                 tx['status'],
                 tx.get('failure_code') or '',
@@ -427,7 +439,14 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.post('/intents/interpret')
     def interpret(body: InterpretRequest, actor: ActorContext = Depends(get_actor)) -> StructuredIntent:
-        return interpret_intent(body.text, body.context, repo, actor.workspace_id)
+        return interpret_intent(
+            body.text,
+            body.context,
+            repo,
+            actor.workspace_id,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+        )
 
     @app.post('/runs/plan')
     def plan_run(body: PlanRunRequest, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
@@ -491,6 +510,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 actor=actor,
                 repo=repo,
                 simulate_transient_failure=body.simulate_transient_failure,
+                preloaded_run=run,
             )
 
         return {'run': run, 'events': [ev]}
@@ -581,27 +601,59 @@ def create_app(db_path: str | None = None) -> FastAPI:
             detail_open=body.detail_open,
         )
 
+    @app.get('/workspace/members')
+    def list_members(actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
+        if actor.role == 'admin':
+            members = repo.list_workspace_members(actor.workspace_id)
+        else:
+            members = [{'user_id': actor.user_id, 'email': actor.email, 'name': actor.name, 'role': actor.role}]
+        return {'workspace_id': actor.workspace_id, 'items': members}
+
     @app.get('/runs')
     def list_runs(
         status_filter: str | None = Query(default=None, alias='status'),
+        scope: str | None = Query(default=None),
+        actor_filter: str | None = Query(default=None, alias='actor_id'),
+        source: str | None = Query(default=None),
+        objective: str | None = Query(default=None),
+        search: str | None = Query(default=None),
         from_iso: str | None = Query(default=None, alias='from'),
         to_iso: str | None = Query(default=None, alias='to'),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
-        # Admins see workspace-wide audit history; operators and viewers see only their own runs.
-        actor_scope = None if actor.role == 'admin' else actor.user_id
-        items = repo.list_runs(
+        # Admins see workspace-wide audit history (and can filter to self or specific members); operators and viewers see only their own runs.
+        if actor.role != 'admin':
+            actor_scope: str | None = actor.user_id
+            effective_scope = 'self'
+        elif scope == 'self':
+            actor_scope = actor.user_id
+            effective_scope = 'self'
+        else:
+            actor_scope = actor_filter or None
+            effective_scope = 'workspace'
+
+        items, total_count = repo.list_runs_with_count(
             actor.workspace_id,
             actor_id=actor_scope,
             status=status_filter,
+            source=source,
+            objective=objective,
+            search=search,
             from_iso=from_iso,
             to_iso=to_iso,
             limit=limit,
             offset=offset,
         )
-        return {'workspace_id': actor.workspace_id, 'scope': 'workspace' if actor_scope is None else 'self', 'items': items}
+        return {
+            'workspace_id': actor.workspace_id,
+            'scope': effective_scope,
+            'items': items,
+            'total_count': total_count,
+            'limit': limit,
+            'offset': offset,
+        }
 
     @app.get('/runs/{run_id}')
     def get_run(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:

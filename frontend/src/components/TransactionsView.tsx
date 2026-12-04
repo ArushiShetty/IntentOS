@@ -46,13 +46,16 @@ export function TransactionsView({
 }: TransactionsViewProps) {
   const [summary, setSummary] = useState('');
   const [creating, setCreating] = useState(false);
-  const [feedback, setFeedback] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ txId: string; kind: 'success' | 'danger'; text: string } | null>(null);
   const selectedRowRef = useRef<HTMLTableRowElement | null>(null);
   const closeDrawerRef = useRef<HTMLButtonElement | null>(null);
+  const activeTxIdRef = useRef<string | null>(null);
 
   const filtered = useMemo(() => {
+    const minMinor = filters.minAmountInr?.trim() ? Math.round(Number(filters.minAmountInr) * 100) : null;
     return transactions.filter((tx) => {
       if (filters.status !== 'all' && tx.status !== filters.status) return false;
+      if (minMinor !== null && !Number.isNaN(minMinor) && tx.amount_minor < minMinor) return false;
       if (filters.search.trim()) {
         const q = filters.search.trim().toLowerCase();
         const hay = `${tx.reference} ${tx.customer_label} ${tx.failure_code || ''} ${humanFailureReason(tx.failure_code)}`.toLowerCase();
@@ -66,6 +69,18 @@ export function TransactionsView({
     if (!selectedTransaction) return null;
     return transactions.find((t) => t.id === selectedTransaction.id) ?? selectedTransaction;
   }, [transactions, selectedTransaction]);
+
+  // Keep form input, feedback banner, and active-id ref strictly synchronized with selected payment
+  useEffect(() => {
+    activeTxIdRef.current = activeTx?.id ?? null;
+    setFeedback(null);
+    setCreating(false);
+    if (activeTx) {
+      setSummary(`Investigate ${activeTx.reference} (${humanFailureReason(activeTx.failure_code)})`);
+    } else {
+      setSummary('');
+    }
+  }, [activeTx?.id, activeTx?.ticket_id]);
 
   useEffect(() => {
     if (activeTx?.id && selectedRowRef.current) {
@@ -92,35 +107,48 @@ export function TransactionsView({
   const isExactLookup = /^PAY-[A-Z0-9]+-\d+$/i.test(filters.search.trim());
   const effectiveMatchedCount =
     totalCount !== null && !isExactLookup ? totalCount : filtered.length;
-  const hasFilters = filters.search.trim() !== '' || filters.status !== 'all';
+  const hasFilters =
+    filters.search.trim() !== '' ||
+    filters.status !== 'all' ||
+    Boolean(filters.minAmountInr?.trim()) ||
+    Boolean(filters.dateFrom) ||
+    Boolean(filters.dateTo);
 
   function handleRowClick(tx: Transaction) {
     onSelectTransaction(tx, true);
-    setSummary(`Investigate ${tx.reference} (${humanFailureReason(tx.failure_code)})`);
-    setFeedback(null);
   }
 
   async function handleCreateTicket(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeTx) return;
+    if (!activeTx || creating) return;
+    const targetTxId = activeTx.id;
+    const targetTxRef = activeTx.reference;
+    const targetReason = humanFailureReason(activeTx.failure_code);
     setCreating(true);
     setFeedback(null);
     try {
-      const ticketSummary =
-        summary.trim() || `Investigate ${activeTx.reference} (${humanFailureReason(activeTx.failure_code)})`;
-      await api.createTicket(undefined, activeTx.id, ticketSummary);
-      setFeedback({
-        kind: 'success',
-        text: `Support ticket created and verified for ${activeTx.reference}.`,
-      });
+      const ticketSummary = summary.trim() || `Investigate ${targetTxRef} (${targetReason})`;
+      await api.createTicket(undefined, targetTxId, ticketSummary);
+      if (activeTxIdRef.current === targetTxId) {
+        setFeedback({
+          txId: targetTxId,
+          kind: 'success',
+          text: `Support ticket created and verified for ${targetTxRef}.`,
+        });
+      }
       await onTicketCreated();
     } catch (err) {
-      setFeedback({
-        kind: 'danger',
-        text: err instanceof Error ? err.message : 'Ticket creation failed.',
-      });
+      if (activeTxIdRef.current === targetTxId) {
+        setFeedback({
+          txId: targetTxId,
+          kind: 'danger',
+          text: err instanceof Error ? err.message : 'Ticket creation failed.',
+        });
+      }
     } finally {
-      setCreating(false);
+      if (activeTxIdRef.current === targetTxId) {
+        setCreating(false);
+      }
     }
   }
 
@@ -170,11 +198,17 @@ export function TransactionsView({
           <option value="succeeded">Succeeded</option>
           <option value="pending">Pending</option>
         </select>
+        {filters.minAmountInr?.trim() && (
+          <span className="pill iris">Min ₹{Number(filters.minAmountInr).toLocaleString('en-IN')}</span>
+        )}
+        {filters.dateFrom && (
+          <span className="pill slate">From {filters.dateFrom.slice(0, 10)}</span>
+        )}
         {hasFilters && (
           <button
             type="button"
             className="btn btn-ghost"
-            onClick={() => onFiltersChange({ status: 'all', search: '' })}
+            onClick={() => onFiltersChange({ status: 'all', search: '', minAmountInr: '', dateFrom: '', dateTo: '' })}
           >
             Show all payments
           </button>
@@ -349,7 +383,7 @@ export function TransactionsView({
                       placeholder={`Investigate ${activeTx.reference}`}
                     />
                   </label>
-                  {feedback && (
+                  {feedback && feedback.txId === activeTx.id && (
                     <p className={feedback.kind === 'danger' ? 'form-error' : 'inspector-outcome'}>{feedback.text}</p>
                   )}
                   <button type="submit" className="btn btn-primary" disabled={creating}>

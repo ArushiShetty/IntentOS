@@ -133,6 +133,15 @@ ACTION_SPECS: list[ActionSpec] = [
         cost=1,
         verification='Pricing, SLA, and specs compared.',
     ),
+    ActionSpec(
+        name='fetch_activity_runs',
+        label='Query authorized activity audit runs',
+        action_type='data',
+        requires=frozenset(),
+        adds=frozenset({'activity_loaded'}),
+        cost=1,
+        verification='Activity audit runs queried strictly within role and workspace boundaries.',
+    ),
     # --- UI Actions (allowlisted frontend router + state) ---
     ActionSpec(
         name='NAVIGATE_TO_SERVICE',
@@ -232,6 +241,24 @@ ACTION_SPECS: list[ActionSpec] = [
         adds=frozenset({'tickets_highlighted'}),
         cost=1,
         verification='Confirmed by rendered Support ticket highlights.',
+    ),
+    ActionSpec(
+        name='OPEN_ACTIVITY',
+        label='Open Activity audit view',
+        action_type='ui',
+        requires=frozenset({'on_target_service', 'activity_loaded'}),
+        adds=frozenset({'activity_open'}),
+        cost=1,
+        verification='Confirmed by rendered Activity view.',
+    ),
+    ActionSpec(
+        name='SET_ACTIVITY_FILTERS',
+        label='Apply Activity scope, actor, status, and date filters',
+        action_type='ui',
+        requires=frozenset({'activity_open'}),
+        adds=frozenset({'activity_filters_applied'}),
+        cost=1,
+        verification='Confirmed by Activity filter state.',
     ),
     # --- Business Write Actions ---
     ActionSpec(
@@ -351,6 +378,14 @@ SERVICE_REGISTRY: dict[str, ServiceDefinition] = {
         supported_objectives=('monthly_report',),
         action_names=('navigate_to_reports', 'fetch_report_summary', 'open_monthly_report'),
         description='Calendar-month operational metrics and CSV export.',
+    ),
+    'history': ServiceDefinition(
+        service_id='history',
+        display_name='Activity',
+        route_view='history',
+        supported_objectives=('query_activity',),
+        action_names=('fetch_activity_runs', 'OPEN_ACTIVITY', 'SET_ACTIVITY_FILTERS'),
+        description='Role-aware workflow and mutation audit history.',
     ),
 }
 
@@ -694,6 +729,32 @@ def build_workflow_plan(
         if context.current_view == 'products':
             initial_facts.add('on_target_service')
         goal_facts = frozenset({'comparison_open'})
+
+    elif intent.objective == 'query_activity':
+        act_f = intent.filters or {}
+        if act_f.get('permission_denied_actor') or act_f.get('permission_denied_scope'):
+            target_who = act_f.get('permission_denied_actor') or 'other workspace members'
+            return {
+                'status': 'blocked_permission',
+                'reason': f'Role "{role}" can view only own activity. Workspace admin access is required to inspect {target_who}.',
+                'initial_facts': [],
+                'goal_facts': ['activity_filters_applied'],
+                'steps': [],
+                'total_cost': 0,
+                'explored_states': 0,
+                'permission_decision': {
+                    'role': role,
+                    'allowed': False,
+                    'write_intent': False,
+                    'reason': f'Admin role required to inspect {target_who}.',
+                },
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+            }
+        if context.current_view == 'history':
+            initial_facts.update({'on_target_service', 'activity_open'})
+        goal_facts = frozenset({'activity_filters_applied'})
 
     else:
         goal_facts = frozenset()

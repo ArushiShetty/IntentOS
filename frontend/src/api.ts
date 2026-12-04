@@ -10,6 +10,7 @@ import type {
   StructuredIntent,
   Ticket,
   Transaction,
+  WorkspaceMember,
 } from './types';
 
 export const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
@@ -89,11 +90,22 @@ export const api = {
 
   listTransactions: (
     token?: string,
-    params?: { status?: string; search?: string; limit?: number; offset?: number },
+    params?: {
+      status?: string;
+      search?: string;
+      min_amount_minor?: number;
+      from?: string;
+      to?: string;
+      limit?: number;
+      offset?: number;
+    },
   ) => {
     const qs = new URLSearchParams();
     if (params?.status && params.status !== 'all') qs.set('status', params.status);
     if (params?.search) qs.set('search', params.search);
+    if (params?.min_amount_minor !== undefined) qs.set('min_amount_minor', String(params.min_amount_minor));
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
     if (params?.limit) qs.set('limit', String(params.limit));
     if (params?.offset) qs.set('offset', String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
@@ -195,8 +207,46 @@ export const api = {
       method: 'POST',
     }),
 
-  listRuns: (token?: string, limit = 20) =>
-    request<{ workspace_id: string; items: RunRecord[] }>(`/runs?limit=${limit}`, token),
+  listWorkspaceMembers: (token?: string) =>
+    request<{ workspace_id: string; items: WorkspaceMember[] }>('/workspace/members', token),
+
+  listRuns: (
+    token?: string,
+    limitOrParams:
+      | number
+      | {
+          limit?: number;
+          offset?: number;
+          scope?: string;
+          actor_id?: string;
+          status?: string;
+          source?: string;
+          objective?: string;
+          search?: string;
+          from?: string;
+          to?: string;
+        } = 20,
+  ) => {
+    const qs = new URLSearchParams();
+    if (typeof limitOrParams === 'number') {
+      qs.set('limit', String(limitOrParams));
+    } else {
+      qs.set('limit', String(limitOrParams.limit ?? 20));
+      if (limitOrParams.offset) qs.set('offset', String(limitOrParams.offset));
+      if (limitOrParams.scope) qs.set('scope', limitOrParams.scope);
+      if (limitOrParams.actor_id) qs.set('actor_id', limitOrParams.actor_id);
+      if (limitOrParams.status && limitOrParams.status !== 'all') qs.set('status', limitOrParams.status);
+      if (limitOrParams.source && limitOrParams.source !== 'all') qs.set('source', limitOrParams.source);
+      if (limitOrParams.objective && limitOrParams.objective !== 'all') qs.set('objective', limitOrParams.objective);
+      if (limitOrParams.search) qs.set('search', limitOrParams.search);
+      if (limitOrParams.from) qs.set('from', limitOrParams.from);
+      if (limitOrParams.to) qs.set('to', limitOrParams.to);
+    }
+    return request<{ workspace_id: string; scope: string; items: RunRecord[]; total_count?: number }>(
+      `/runs?${qs.toString()}`,
+      token,
+    );
+  },
 
   getRun: (token: string | undefined, runId: string) =>
     request<{ run: RunRecord; events: RunEvent[] }>(`/runs/${runId}`, token),

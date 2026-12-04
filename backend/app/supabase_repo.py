@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -21,6 +22,8 @@ class SupabaseRepository:
 
     def __init__(self, supabase_url: str, service_role_key: str) -> None:
         self.base_url = supabase_url.rstrip('/') + '/rest/v1'
+        self.auth_admin_url = supabase_url.rstrip('/') + '/auth/v1/admin'
+        self._actor_cache: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
         self._client = httpx.Client(
             base_url=self.base_url,
             timeout=10.0,
@@ -31,6 +34,62 @@ class SupabaseRepository:
                 'Content-Type': 'application/json',
             },
         )
+
+    def _get_actor_directory(self, workspace_id: str) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        cached = self._actor_cache.get(workspace_id)
+        if cached and now - cached[0] < 120.0:
+            return cached[1]
+        mem_resp = self._request(
+            'GET',
+            '/memberships',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('select', 'user_id,role')],
+        )
+        mem_rows = mem_resp.json() if mem_resp.status_code == 200 else []
+        role_by_id = {r['user_id']: r['role'] for r in mem_rows}
+
+        auth_users: dict[str, dict[str, Any]] = {}
+        try:
+            auth_resp = self._client.get(
+                f'{self.auth_admin_url}/users',
+                params={'page': '1', 'per_page': '200'},
+            )
+            if auth_resp.status_code == 200:
+                for u in auth_resp.json().get('users', []):
+                    uid = u.get('id')
+                    if uid in role_by_id:
+                        meta = u.get('user_metadata') or {}
+                        email = u.get('email') or ''
+                        name = str(meta.get('name') or email or uid)
+                        auth_users[uid] = {
+                            'user_id': uid,
+                            'email': email,
+                            'name': name,
+                            'role': role_by_id[uid],
+                        }
+        except Exception:
+            pass
+
+        for uid, role in role_by_id.items():
+            if uid not in auth_users:
+                auth_users[uid] = {'user_id': uid, 'email': '', 'name': uid[:8], 'role': role}
+
+        self._actor_cache[workspace_id] = (now, auth_users)
+        return auth_users
+
+    def list_workspace_members(self, workspace_id: str) -> list[dict[str, Any]]:
+        directory = self._get_actor_directory(workspace_id)
+        return sorted(directory.values(), key=lambda m: (m.get('role', ''), m.get('name', '')))
+
+    def _enrich_run_actor(self, run: dict[str, Any], directory: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+        ws_id = run.get('workspace_id', '')
+        actor_id = run.get('actor_id', '')
+        info = (directory if directory is not None else self._get_actor_directory(ws_id)).get(actor_id)
+        if info:
+            run['actor_name'] = info.get('name') or info.get('email') or actor_id
+            run['actor_email'] = info.get('email') or ''
+            run['actor_role'] = info.get('role') or ''
+        return run
 
     def _request(
         self,
@@ -411,7 +470,7 @@ class SupabaseRepository:
             extra_headers={'Prefer': 'return=representation'},
         )
         resp.raise_for_status()
-        return resp.json()[0]
+        return self._enrich_run_actor(resp.json()[0])
 
     def get_run(self, workspace_id: str, run_id: str) -> dict[str, Any] | None:
         resp = self._request(
@@ -422,7 +481,67 @@ class SupabaseRepository:
         if resp.status_code != 200:
             return None
         rows = resp.json()
-        return rows[0] if rows else None
+        return self._enrich_run_actor(rows[0]) if rows else None
+
+    def list_runs_with_count(
+        self,
+        workspace_id: str,
+        actor_id: str | None = None,
+        status: str | None = None,
+        source: str | None = None,
+        objective: str | None = None,
+        search: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        directory = self._get_actor_directory(workspace_id)
+        params: list[tuple[str, str]] = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
+            ('order', 'created_at.desc'),
+        ]
+        if actor_id:
+            params.append(('actor_id', f'eq.{actor_id}'))
+        if status and status != 'all':
+            params.append(('status', f'eq.{status}'))
+        if source == 'manual':
+            params.append(('intent->>objective', 'like.manual_%'))
+        elif source == 'intent':
+            params.append(('intent->>objective', 'not.like.manual_%'))
+        if objective and objective != 'all':
+            params.append(('intent->>objective', f'eq.{objective}'))
+        if from_iso:
+            params.append(('created_at', f'gte.{from_iso}'))
+        if to_iso:
+            params.append(('created_at', f'lt.{to_iso}'))
+
+        has_search = bool(search and search.strip())
+        if not has_search:
+            params.append(('limit', str(max(1, min(limit, 100)))))
+            params.append(('offset', str(max(0, offset))))
+            resp = self._request('GET', '/runs', params=params, extra_headers={'Prefer': 'count=exact'})
+            resp.raise_for_status()
+            cr = resp.headers.get('content-range', '')
+            rows = [self._enrich_run_actor(r, directory) for r in resp.json()]
+            total = int(cr.split('/')[-1]) if '/' in cr and cr.split('/')[-1].isdigit() else len(rows)
+            return rows, total
+
+        params.append(('limit', '200'))
+        resp = self._request('GET', '/runs', params=params)
+        resp.raise_for_status()
+        term = search.strip().lower()
+        all_rows = [self._enrich_run_actor(r, directory) for r in resp.json()]
+        matched = [
+            r for r in all_rows
+            if term in (r.get('intent', {}).get('raw_text') or '').lower()
+            or term in (r.get('intent', {}).get('objective') or '').lower()
+            or term in (r.get('actor_name') or '').lower()
+            or term in (r.get('actor_email') or '').lower()
+        ]
+        total = len(matched)
+        return matched[max(0, offset):max(0, offset) + max(1, min(limit, 100))], total
 
     def list_runs(
         self,
@@ -434,24 +553,16 @@ class SupabaseRepository:
         limit: int = 20,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        params: list[tuple[str, str]] = [
-            ('workspace_id', f'eq.{workspace_id}'),
-            ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
-            ('order', 'created_at.desc'),
-            ('limit', str(max(1, min(limit, 100)))),
-            ('offset', str(max(0, offset))),
-        ]
-        if actor_id:
-            params.append(('actor_id', f'eq.{actor_id}'))
-        if status and status != 'all':
-            params.append(('status', f'eq.{status}'))
-        if from_iso:
-            params.append(('created_at', f'gte.{from_iso}'))
-        if to_iso:
-            params.append(('created_at', f'lt.{to_iso}'))
-        resp = self._request('GET', '/runs', params=params)
-        resp.raise_for_status()
-        return resp.json()
+        rows, _ = self.list_runs_with_count(
+            workspace_id,
+            actor_id=actor_id,
+            status=status,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            limit=limit,
+            offset=offset,
+        )
+        return rows
 
     def approve_run(self, workspace_id: str, run_id: str, approved_by: str) -> dict[str, Any] | None:
         resp = self._request(
@@ -502,7 +613,7 @@ class SupabaseRepository:
             extra_headers={'Prefer': 'return=representation'},
         )
         resp.raise_for_status()
-        return resp.json()[0]
+        return self._enrich_run_actor(resp.json()[0])
 
     def get_monthly_report_summary(self, workspace_id: str, from_iso: str, to_iso: str) -> dict[str, Any]:
         resp = self._request(
@@ -565,6 +676,22 @@ class SupabaseRepository:
             'failed_without_tickets': failed_without_tickets,
             'open_tickets': open_tickets,
         }
+
+    def add_run_events_batch(self, run_id: str, events: list[tuple[str, str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        if not events:
+            return []
+        payload = [
+            {'run_id': run_id, 'action': action, 'status': ev_status, 'detail': detail}
+            for action, ev_status, detail in events
+        ]
+        resp = self._request(
+            'POST',
+            '/run_events',
+            json_body=payload,
+            extra_headers={'Prefer': 'return=representation'},
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def add_run_event(self, run_id: str, action: str, status: str, detail: dict[str, Any]) -> dict[str, Any]:
         resp = self._request(

@@ -24,6 +24,24 @@ def plan_with_diagnostics(
     """Return (minimum-cost action list or None, total_cost, explored_states_count)."""
     if any(a.cost < 0 for a in actions):
         raise ValueError('Costs must be nonnegative')
+    if goal <= initial:
+        return [], 0, 0
+
+    # Safe STRIPS backward-relevance cone: since preconditions and goals only test
+    # positive fact membership, actions whose added facts never contribute to any
+    # transitive precondition of `goal` cannot assist any shortest path.
+    needed: set[str] = set(goal)
+    changed = True
+    while changed:
+        changed = False
+        for a in actions:
+            if role in a.roles and (a.adds & needed):
+                missing = a.requires - needed
+                if missing:
+                    needed.update(missing)
+                    changed = True
+    relevant_actions = [a for a in actions if role in a.roles and (a.adds & needed)]
+
     serial = count()
     heap = [(0, next(serial), initial, [])]
     best = {initial: 0}
@@ -37,8 +55,8 @@ def plan_with_diagnostics(
         expansions += 1
         if expansions > max_expansions:
             return None, 0, expansions
-        for a in actions:
-            if role not in a.roles or not a.requires <= state:
+        for a in relevant_actions:
+            if not a.requires <= state:
                 continue
             nxt = (state - a.removes) | a.adds
             nc = cost + a.cost

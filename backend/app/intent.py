@@ -39,9 +39,50 @@ def current_calendar_month_bounds(now: datetime | None = None) -> tuple[str, str
 
 
 _MONTH_NAMES = {
-    'january': 1, 'february': 2, 'march': 3, 'april': 4, 'may': 5, 'june': 6,
-    'july': 7, 'august': 8, 'september': 9, 'october': 10, 'november': 11, 'december': 12,
+    'january': 1, 'jan': 1,
+    'february': 2, 'feb': 2,
+    'march': 3, 'mar': 3,
+    'april': 4, 'apr': 4,
+    'may': 5,
+    'june': 6, 'jun': 6,
+    'july': 7, 'jul': 7,
+    'august': 8, 'aug': 8,
+    'september': 9, 'sept': 9, 'sep': 9,
+    'october': 10, 'oct': 10,
+    'november': 11, 'nov': 11,
+    'december': 12, 'dec': 12,
 }
+
+
+def _resolve_month_year(month_num: int, year_num: int | None = None, now: datetime | None = None) -> int:
+    """Resolve the year for a calendar month when the user omits an explicit year."""
+    if year_num is not None:
+        return year_num
+    ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    return ref.year if month_num <= ref.month else ref.year - 1
+
+
+def _extract_month_year_from_text(text: str, now: datetime | None = None) -> tuple[int, int] | None:
+    """Extract (month_num, resolved_year) from explicit month mentions with or without a year."""
+    m_year_first = _YEAR_BEFORE_MONTH_PATTERN.search(text)
+    if m_year_first:
+        return _MONTH_NAMES[m_year_first.group(2).lower()], int(m_year_first.group(1))
+    m_full = _MONTH_YEAR_PATTERN.search(text)
+    if m_full:
+        return _MONTH_NAMES[m_full.group(1).lower()], int(m_full.group(2))
+    m_month = _MONTH_ONLY_PATTERN.search(text)
+    if m_month:
+        month_num = _MONTH_NAMES[m_month.group(1).lower()]
+        year_num = int(m_month.group(2)) if m_month.group(2) else None
+        return month_num, _resolve_month_year(month_num, year_num, now=now)
+    m_may = _MAY_CONTEXT_PATTERN.search(text)
+    if m_may:
+        yr = int(m_may.group(1)) if m_may.group(1) else None
+        if yr is None:
+            yr_after = re.search(r'\bmay\s+(20\d{2})\b', text, re.IGNORECASE)
+            yr = int(yr_after.group(1)) if yr_after else None
+        return 5, _resolve_month_year(5, yr, now=now)
+    return None
 
 
 def specific_calendar_month_bounds(year: int, month: int) -> tuple[str, str, str]:
@@ -99,6 +140,8 @@ class GeminiIntentExtraction(BaseModel):
     time_range_days: int | None = None
     use_previous_calendar_month: bool = False
     use_current_calendar_month: bool = False
+    report_month: int | None = None
+    report_year: int | None = None
     export_csv: bool = False
     write_intent: bool = False
     required_outputs: list[str] = Field(default_factory=list)
@@ -145,6 +188,21 @@ _MIN_AMOUNT_PATTERN = re.compile(r'(?:above|over|greater than|more than|>=?)\s*(
 _MONTH_YEAR_PATTERN = re.compile(
     r'\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(20\d{2})\b',
     re.IGNORECASE,
+)
+_UNAMBIGUOUS_MONTH_TOKENS = (
+    'january|jan|february|feb|march|mar|april|apr|june|jun|july|jul|'
+    'august|aug|september|sept|sep|october|oct|november|nov|december|dec'
+)
+_MONTH_ONLY_PATTERN = re.compile(
+    rf"\b({_UNAMBIGUOUS_MONTH_TOKENS})(?:['’]s)?\b(?:\s+(20\d{{2}}))?",
+    re.IGNORECASE,
+)
+_YEAR_BEFORE_MONTH_PATTERN = re.compile(
+    rf"\b(20\d{{2}})\s+({_UNAMBIGUOUS_MONTH_TOKENS}|may)\b",
+    re.IGNORECASE,
+)
+_MAY_CONTEXT_PATTERN = re.compile(
+    r"(?:\bMay(?:['’]s)?\b|\bmay\s+(20\d{2})\b|\bmay['’]s\b|\b(?:for|of|in|from)\s+may\b|\bmay\s+reports?\b)"
 )
 _MERCHANT_PATTERN = re.compile(
     r'\b(?:from|merchant)\s+([a-z0-9][a-z0-9\s&\.\-]{1,40}?)(?:\s+(?:above|over|below|under|greater|more|in\s+the\s+last|from\s+the\s+last|last|previous|past)|$)',
@@ -196,7 +254,7 @@ def _cached_gemini_call(
         '- open_linked_ticket (tickets): inspect/open existing support ticket linked to a payment (read-only)\n'
         '- triage_failed_payments (tickets): create support tickets for failed payments without tickets\n'
         '- list_tickets (tickets): show open/unresolved or all support tickets\n'
-        '- monthly_report (reports): prepare or export a report (use_previous_calendar_month=true for "last month")\n'
+        '- monthly_report (reports): prepare or export a report (use_previous_calendar_month=true for "last month", use_current_calendar_month=true for "this month", or set report_month 1-12 and optional report_year when a specific month name like October is requested)\n'
         '- compare_products (products): compare 3 products, optionally filtered by category/max_price_inr/sort_by\n'
         '- unsupported: anything outside these 4 services\n'
         'Never generate SQL, JS, or action sequences.\n'
@@ -377,10 +435,14 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['product_comparison'],
         }
 
-    month_year_match = _MONTH_YEAR_PATTERN.search(text)
-    if month_year_match and 'report' in lower:
-        month_num = _MONTH_NAMES[month_year_match.group(1).lower()]
-        year_num = int(month_year_match.group(2))
+    month_year = _extract_month_year_from_text(text)
+    if month_year and (
+        'report' in lower
+        or 'monthly' in lower
+        or 'summary' in lower
+        or ('export' in lower and 'payment' not in lower and 'transaction' not in lower)
+    ):
+        month_num, year_num = month_year
         return {
             'objective': 'monthly_report',
             'target_service': 'reports',
@@ -403,6 +465,12 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
         'prepare a report for this month',
         'prepare a report for current month',
         'export this report',
+    ) or (
+        ('report' in lower or 'monthly' in lower)
+        and any(p in lower for p in ('this month', 'current month', 'last month', 'previous month'))
+        and 'payment' not in lower
+        and 'transaction' not in lower
+        and 'ticket' not in lower
     ):
         period = 'current_calendar_month' if ('this month' in lower or 'current month' in lower) else 'previous_calendar_month'
         return {
@@ -769,11 +837,23 @@ def _deterministic_fallback_parse(text: str, context: IntentContextInput) -> dic
         }
 
     if 'report' in lower or 'last month' in lower or 'monthly' in lower or 'export' in lower:
+        fb_month_year = _extract_month_year_from_text(text)
+        if fb_month_year:
+            fb_filters: dict[str, Any] = {
+                'period': 'custom_month',
+                'month': fb_month_year[0],
+                'year': fb_month_year[1],
+                'export_csv': 'export' in lower,
+            }
+        elif 'this month' in lower or 'current month' in lower:
+            fb_filters = {'period': 'current_calendar_month', 'export_csv': 'export' in lower}
+        else:
+            fb_filters = {'period': 'previous_calendar_month', 'export_csv': 'export' in lower}
         return {
             'objective': 'monthly_report',
             'target_service': 'reports',
             'target_entities': ['transactions', 'reports'],
-            'filters': {'period': 'previous_calendar_month', 'export_csv': 'export' in lower},
+            'filters': fb_filters,
             'write_intent': False,
             'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
         }
@@ -892,7 +972,11 @@ def interpret_intent(
                 filters['search'] = gemini_parsed.search_query
             if gemini_parsed.sort_by:
                 filters['sort_by'] = gemini_parsed.sort_by
-            if gemini_parsed.use_current_calendar_month:
+            if gemini_parsed.report_month and 1 <= gemini_parsed.report_month <= 12:
+                filters['period'] = 'custom_month'
+                filters['month'] = gemini_parsed.report_month
+                filters['year'] = _resolve_month_year(gemini_parsed.report_month, gemini_parsed.report_year)
+            elif gemini_parsed.use_current_calendar_month:
                 filters['period'] = 'current_calendar_month'
             elif gemini_parsed.use_previous_calendar_month:
                 filters['period'] = 'previous_calendar_month'
@@ -1011,15 +1095,21 @@ def interpret_intent(
 
     if obj == 'monthly_report':
         filters = dict(candidate.get('filters') or {})
-        if context.report_date_from and context.report_date_to and 'export' in cleaned.lower():
-            filters['date_from'] = context.report_date_from
-            filters['date_to'] = context.report_date_to
-            filters['period_label'] = f'{context.report_date_from[:10]} to {context.report_date_to[:10]}'
-        elif filters.get('period') == 'custom_month' and filters.get('year') and filters.get('month'):
+        if filters.get('period') != 'custom_month':
+            explicit_month_year = _extract_month_year_from_text(cleaned)
+            if explicit_month_year:
+                filters['period'] = 'custom_month'
+                filters['month'] = explicit_month_year[0]
+                filters['year'] = explicit_month_year[1]
+        if filters.get('period') == 'custom_month' and filters.get('year') and filters.get('month'):
             start_iso, end_iso, label = specific_calendar_month_bounds(int(filters['year']), int(filters['month']))
             filters['date_from'] = start_iso
             filters['date_to'] = end_iso
             filters['period_label'] = label
+        elif context.report_date_from and context.report_date_to and 'export' in cleaned.lower():
+            filters['date_from'] = context.report_date_from
+            filters['date_to'] = context.report_date_to
+            filters['period_label'] = f'{context.report_date_from[:10]} to {context.report_date_to[:10]}'
         elif filters.get('period') == 'current_calendar_month':
             start_iso, end_iso, label = current_calendar_month_bounds()
             filters['date_from'] = start_iso

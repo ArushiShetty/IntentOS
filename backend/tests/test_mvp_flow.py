@@ -927,3 +927,87 @@ def test_checkpoint_10_security_audit_immutability_and_recovery():
     assert exec_tampered.status_code in (400, 409, 422)
     tampered_row = repo.get_run('00000000-0000-4000-8000-000000000001', r_plan['id'])
     assert tampered_row is not None and tampered_row['status'] != 'completed'
+
+
+def test_named_month_report_without_explicit_year():
+    from datetime import datetime, timezone
+
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+    now_utc = datetime.now(timezone.utc)
+    expected_oct_year = now_utc.year if 10 <= now_utc.month else now_utc.year - 1
+
+    # 1. "Give October's reports" (no explicit year) must resolve October, not previous month (November)
+    i_oct = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': "Give October's reports"},
+    ).json()
+    assert i_oct['objective'] == 'monthly_report'
+    assert i_oct['target_service'] == 'reports'
+    assert i_oct['filters']['period'] == 'custom_month'
+    assert i_oct['filters']['month'] == 10
+    assert i_oct['filters']['year'] == expected_oct_year
+    assert i_oct['filters']['date_from'].startswith(f'{expected_oct_year}-10-01')
+    assert i_oct['filters']['date_to'].startswith(f'{expected_oct_year}-11-01')
+    assert i_oct['filters']['period_label'] == f'{expected_oct_year}-10-01 to {expected_oct_year}-10-31'
+
+    # 2. Full plan + execute returns October report, matching CSV, and reports UI navigation
+    planned = client.post('/runs/plan', headers=op_headers, json={'intent': i_oct}).json()['run']
+    exec_resp = client.post(f'/runs/{planned["id"]}/approve-and-execute', headers=op_headers, json={}).json()
+    executed = exec_resp['run']
+    assert executed['status'] == 'completed'
+    assert any(
+        ev['action'] == 'aggregate_monthly_report' and ev['status'] == 'server_verified'
+        for ev in exec_resp['events']
+    )
+    report = executed['result']['report']
+    assert report['date_from'].startswith(f'{expected_oct_year}-10-01')
+    assert report['date_to'].startswith(f'{expected_oct_year}-11-01')
+    assert report['period_label'] == f'{expected_oct_year}-10-01 to {expected_oct_year}-10-31'
+
+    csv_resp = client.get(report['csv_path'], headers=op_headers)
+    assert csv_resp.status_code == 200
+    csv_lines = [line for line in csv_resp.text.strip().splitlines() if line]
+    assert len(csv_lines) - 1 == report['total_transactions']
+
+    ui_actions = executed['result']['ui_actions']
+    nav_cmds = [c for c in ui_actions if c['type'] == 'NAVIGATE_TO_SERVICE']
+    open_cmds = [c for c in ui_actions if c['type'] == 'OPEN_REPORT']
+    assert nav_cmds and nav_cmds[0]['params']['service'] == 'reports'
+    assert open_cmds and open_cmds[0]['params']['date_from'].startswith(f'{expected_oct_year}-10-01')
+    assert open_cmds[0]['params']['date_to'].startswith(f'{expected_oct_year}-11-01')
+
+    # 3. Other named-month forms & context override ("Export October's report" while November is open)
+    i_oct_ctx = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': "Export October's report",
+            'context': {
+                'current_view': 'reports',
+                'report_date_from': f'{expected_oct_year}-11-01T00:00:00+00:00',
+                'report_date_to': f'{expected_oct_year}-12-01T00:00:00+00:00',
+            },
+        },
+    ).json()
+    assert i_oct_ctx['filters']['period'] == 'custom_month'
+    assert i_oct_ctx['filters']['date_from'].startswith(f'{expected_oct_year}-10-01')
+
+    for prompt, expected_month in [
+        ('Show Oct reports', 10),
+        ("Prepare September's report", 9),
+        ("Generate May's report", 5),
+    ]:
+        res = client.post('/intents/interpret', headers=op_headers, json={'text': prompt}).json()
+        assert res['objective'] == 'monthly_report', prompt
+        assert res['filters']['period'] == 'custom_month', prompt
+        assert res['filters']['month'] == expected_month, prompt
+
+    # 4. Modal verb "may" must not trigger May monthly_report
+    i_modal = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Show failed payments that may need attention'},
+    ).json()
+    assert i_modal['objective'] != 'monthly_report'

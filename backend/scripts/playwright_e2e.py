@@ -279,11 +279,24 @@ def main() -> int:
             page.screenshot(path=str(SHOT_DIR / '05_products_compare.png'))
             print('TEST_D: PASS (parameterized laptop comparison)')
 
-            # Test E + F: Last month report + CSV download
-            _submit_global_intent(page, "Prepare a report using last month's data.")
+            # Named-month report without explicit year ("Give October's reports" from Products)
+            _submit_global_intent(page, "Give October's reports")
             page.wait_for_url(f'{FE_URL}/app/reports', timeout=15000)
             rep_panel = page.locator('[data-testid="report-summary-panel"]')
             rep_panel.wait_for(state='visible', timeout=10000)
+            assert '2026-10-01 to 2026-10-31' in page.locator('.page-head h1').inner_text()
+            assert page.locator('input[aria-label="Report start date"]').input_value() == '2026-10-01'
+            assert page.locator('input[aria-label="Report end date"]').input_value() == '2026-10-31'
+            print('TEST_OCTOBER_REPORT: PASS (Give October\'s reports -> /app/reports 2026-10-01 to 2026-10-31)')
+
+            # Test E + F: Last month report + CSV download
+            _submit_global_intent(page, "Prepare a report using last month's data.")
+            page.wait_for_url(f'{FE_URL}/app/reports', timeout=15000)
+            rep_panel.wait_for(state='visible', timeout=10000)
+            page.wait_for_function(
+                "() => document.querySelector('.page-head h1')?.textContent?.includes('2026-11-01 to 2026-11-30')",
+                timeout=15000,
+            )
             assert '2026-11-01 to 2026-11-30' in page.locator('.page-head h1').inner_text()
             # Verify inclusive end-date input matches heading (2026-11-30, NOT 2026-12-01)
             assert page.locator('input[aria-label="Report start date"]').input_value() == '2026-11-01'

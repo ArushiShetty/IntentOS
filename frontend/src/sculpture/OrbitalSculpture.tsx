@@ -131,6 +131,8 @@ export function OrbitalSculpture({
   converge?: boolean
 }) {
   const [webgl, setWebgl] = useState(true)
+  const [inView, setInView] = useState(true)
+  const stageRef = useRef<HTMLDivElement>(null)
   const [mode, setMode] = useState<Mode>('assemble')
   const [pointer, setPointer] = useState({ x: 0, y: 0 })
   const reduced =
@@ -144,6 +146,14 @@ export function OrbitalSculpture({
     } catch {
       setWebgl(false)
     }
+    const el = stageRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver(
+      ([entry]) => setInView(entry.isIntersecting),
+      { threshold: 0.05 },
+    )
+    io.observe(el)
+    return () => io.disconnect()
   }, [])
 
   useEffect(() => {
@@ -166,6 +176,7 @@ export function OrbitalSculpture({
 
   return (
     <div
+      ref={stageRef}
       className={`sculpture-stage ${compact ? 'compact' : ''}`}
       onPointerMove={onMove}
       onPointerLeave={() => setPointer({ x: 0, y: 0 })}
@@ -173,6 +184,7 @@ export function OrbitalSculpture({
       <div className="sculpture-glow" aria-hidden="true" />
       {webgl ? (
         <Canvas
+          frameloop={inView ? 'always' : 'demand'}
           dpr={[1, 1.5]}
           gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
           camera={{ position: [0, 0, compact ? 4.35 : 3.75], fov: 34 }}

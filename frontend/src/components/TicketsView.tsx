@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 
 import { api } from '../api';
+import { humanFailureReason } from '../lib/status';
 import type { Role, Ticket } from '../types';
 
 interface TicketsViewProps {
@@ -132,7 +133,7 @@ export function TicketsView({
                   data-testid={`ticket-row-${tk.id}`}
                   className={`${isSelected ? 'selected' : ''} ${isHighlighted ? 'hit highlighted-row' : ''}`.trim() || undefined}
                 >
-                  <td>
+                  <td className="cell-wrap">
                     <button
                       type="button"
                       className="row"
@@ -142,6 +143,11 @@ export function TicketsView({
                       }}
                     >
                       <b>{tk.summary}</b>
+                      {tk.failure_code && (
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          {humanFailureReason(tk.failure_code)}
+                        </div>
+                      )}
                     </button>
                   </td>
                   <td className="mono">{tk.transaction_reference || '—'}</td>
@@ -149,8 +155,8 @@ export function TicketsView({
                   <td>
                     <span className={`pill ${tk.status === 'resolved' ? 'mint' : 'iris'}`}>{tk.status}</span>
                   </td>
-                  <td>{new Date(tk.created_at).toLocaleDateString()}</td>
-                  <td>
+                  <td className="mono">{new Date(tk.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
                     {canWrite ? (
                       <button
                         type="button"

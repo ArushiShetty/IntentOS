@@ -637,3 +637,44 @@ def test_intelligent_outcomes_and_contextual_followup_sequence():
     r4 = client.post('/runs/plan', headers=op_headers, json={'intent': s4, 'auto_execute_readonly': True}).json()['run']
     assert r4['status'] == 'completed'
     assert {t['id'] for t in r4['result']['tickets']} == set(created_ids)
+
+
+def test_overview_aggregates_total_count_and_p1_constraint_matrix():
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+
+    # 1. Server-side overview aggregates + transactions total_count
+    ov = client.get('/overview?days=180', headers=op_headers).json()
+    tx_res = client.get('/transactions?limit=5&offset=0', headers=op_headers).json()
+    assert ov['total_transactions'] == tx_res['total_count']
+    assert len(tx_res['items']) == 5
+    assert ov['failed_transactions'] >= 1
+    assert ov['open_tickets'] >= 1
+    assert 0.0 <= ov['succeeded_rate_pct'] <= 100.0
+
+    # 2. All 10 generalized intent variations + unsupported constraint rejection
+    cases = [
+        ('Show payments above ₹5,000.', 'filter_payments', {'min_amount_minor': 500000}),
+        ('Find failed transactions from Northstar Logistics.', 'filter_payments', {'status': 'failed', 'search': 'northstar logistics'}),
+        ('Show failed payments from the previous 14 days.', 'filter_payments', {'status': 'failed'}),
+        ('Open PAY-SYN-1005 and create a ticket if one does not exist.', 'triage_failed_payments', {'transaction_reference': 'PAY-SYN-1005'}),
+        ('Show open support tickets.', 'list_tickets', {'status': 'open'}),
+        ('Compare three available laptops below ₹75,000.', 'compare_products', {'category': 'Laptop', 'availability': 'in_stock', 'max_price_minor': 7500000}),
+        ('Generate the payment report for October 2026.', 'monthly_report', {'period': 'custom_month'}),
+        ('Find payments with gateway timeout failures.', 'filter_payments', {'status': 'failed', 'search': 'gateway_timeout'}),
+        ('Find failed payments above ₹10,000 from the last seven days and prepare support tickets for eligible cases.', 'triage_failed_payments', {'min_amount_minor': 1000000}),
+    ]
+    for prompt, expected_obj, expected_filters in cases:
+        res = client.post('/intents/interpret', headers=op_headers, json={'text': prompt}).json()
+        assert res['objective'] == expected_obj, f'{prompt} -> {res}'
+        for k, v in expected_filters.items():
+            assert res['filters'].get(k) == v, f'{prompt} filter {k}: {res}'
+
+    # Unsupported constraints are explicitly rejected, not silently dropped
+    for bad in [
+        'Compare three smartphones under ₹50,000.',
+        'Export failed payments to PDF.',
+        'Show payments in EUR.',
+    ]:
+        bad_res = client.post('/intents/interpret', headers=op_headers, json={'text': bad}).json()
+        assert bad_res['objective'] == 'unsupported', f'{bad} should be unsupported: {bad_res}'

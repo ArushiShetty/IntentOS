@@ -60,3 +60,16 @@ export function eventStatusLabel(status: string): string {
   };
   return map[status] || status;
 }
+
+const FAILURE_LABELS: Record<string, string> = {
+  gateway_timeout: 'Gateway timeout',
+  insufficient_funds: 'Insufficient funds',
+  suspected_fraud: 'Suspected fraud',
+  expired_card: 'Expired card',
+  duplicate_attempt: 'Duplicate attempt',
+};
+
+export function humanFailureReason(code?: string | null): string {
+  if (!code) return '—';
+  return FAILURE_LABELS[code] || code.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}

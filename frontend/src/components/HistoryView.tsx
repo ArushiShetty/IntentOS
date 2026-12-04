@@ -105,7 +105,7 @@ export function HistoryView({ runs, actorDisplayName }: HistoryViewProps) {
               const isManual = run.intent.objective.startsWith('manual_');
               return (
                 <tr key={run.id} className={expandedRunId === run.id ? 'selected' : undefined}>
-                  <td>
+                  <td className="mono">
                     {new Date(run.created_at).toLocaleString('en-GB', {
                       day: 'numeric',
                       month: 'short',
@@ -113,7 +113,7 @@ export function HistoryView({ runs, actorDisplayName }: HistoryViewProps) {
                       minute: '2-digit',
                     })}
                   </td>
-                  <td>
+                  <td className="cell-wrap">
                     <b>{objectiveTitle(run.intent.objective)}</b>
                     <div className="muted">“{run.intent.raw_text}”</div>
                   </td>
@@ -126,7 +126,7 @@ export function HistoryView({ runs, actorDisplayName }: HistoryViewProps) {
                     <span className={`pill ${runTone(run.status)}`}>{runLabel(run)}</span>
                   </td>
                   <td>{run.actor_name || run.actor_email || actorDisplayName}</td>
-                  <td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
                     <button type="button" className="btn btn-ghost" onClick={() => openRun(run.id)}>
                       {expandedRunId === run.id ? 'Hide timeline' : 'View timeline'}
                     </button>

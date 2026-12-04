@@ -14,11 +14,11 @@ interface LandingPageProps {
 }
 
 const PROCESS = [
-  ['Understand', 'Read the objective against the current view, selected records, and authenticated role.'],
-  ['Plan', 'Compute the shortest valid workflow on the registered action graph using nonnegative action costs.'],
-  ['Authorize', 'Always enforce permissions. Only human approval is skipped for permitted read-only paths; writes wait for exact-scope confirmation.'],
-  ['Execute', 'Update real application state — routes, filters, selections, and authorized backend mutations.'],
-  ['Verify', 'Confirm both database state and visible client UI state independently before completing.'],
+  ['Understand', 'Read the objective against your current view, selected records, and workspace role.'],
+  ['Plan', 'Compute the shortest valid workflow across registered application actions.'],
+  ['Authorize', 'Always enforce permissions. Only human approval is skipped for permitted read-only paths; writes wait for confirmation.'],
+  ['Execute', 'Update real application state — routes, filters, selections, and authorized backend updates.'],
+  ['Verify', 'Confirm both database state and visible application state independently before finishing.'],
 ] as const;
 
 export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {

@@ -37,6 +37,17 @@ export interface Transaction {
   ticket_summary?: string | null;
 }
 
+export interface OverviewMetrics {
+  workspace_id: string;
+  period_label: string;
+  total_transactions: number;
+  failed_transactions: number;
+  succeeded_transactions: number;
+  succeeded_rate_pct: number;
+  failed_without_tickets: number;
+  open_tickets: number;
+}
+
 export interface Ticket {
   id: string;
   workspace_id: string;

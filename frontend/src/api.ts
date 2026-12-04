@@ -2,6 +2,7 @@ import { getValidAccessToken } from './authSession';
 import type {
   DemoUser,
   IntentContext,
+  OverviewMetrics,
   Product,
   RunEvent,
   RunRecord,
@@ -83,6 +84,9 @@ export const api = {
 
   getMe: (token?: string) => request<SessionUser>('/auth/me', token),
 
+  getOverview: (days = 180, token?: string) =>
+    request<OverviewMetrics>(`/overview?days=${days}`, token),
+
   listTransactions: (
     token?: string,
     params?: { status?: string; search?: string; limit?: number; offset?: number },
@@ -93,7 +97,7 @@ export const api = {
     if (params?.limit) qs.set('limit', String(params.limit));
     if (params?.offset) qs.set('offset', String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<{ workspace_id: string; items: Transaction[] }>(`/transactions${suffix}`, token);
+    return request<{ workspace_id: string; items: Transaction[]; total_count?: number }>(`/transactions${suffix}`, token);
   },
 
   listTickets: (token?: string, params?: { status?: string; search?: string; limit?: number }) => {

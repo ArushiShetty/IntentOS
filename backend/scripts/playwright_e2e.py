@@ -135,22 +135,34 @@ def main() -> int:
             )
             t_a = round((time.perf_counter() - t0) * 1000, 1)
             assert 'gateway_timeout' in detail.inner_text()
+            assert 'Gateway timeout' in detail.inner_text()
             row_1001 = page.locator('[data-testid="tx-row-PAY-SYN-1001"]')
             row_1001.wait_for(state='visible', timeout=10000)
             assert 'selected-row' in (row_1001.get_attribute('class') or '')
+            assert 'pagination paused' in page.locator('.pager').inner_text()
+            assert page.locator('.pager button:has-text("Next")').is_disabled()
             assert not any('/auth/me' in r or '/tickets' in r for r in api_requests), f'Unexpected requests in Test A: {api_requests}'
+            # Verify View workflow toggle shows detailed inspector body
+            page.locator('.inspector button:has-text("View workflow")').click()
+            page.locator('.inspector .inspector-body').wait_for(state='visible', timeout=5000)
             page.screenshot(path=str(SHOT_DIR / '04_payments_sync.png'))
+            page.locator('.inspector button:has-text("Hide details")').click()
             print(f'TEST_A_AND_O: PASS ({t_a}ms, requests={api_requests})')
 
             # Test B: From already-open PAY-SYN-1001, submit "Why did this fail?"
             _submit_global_intent(page, 'Why did this fail?')
             page.locator('.intent-console .alert-banner').wait_for(state='visible', timeout=10000)
             assert '0 extra steps' in page.locator('.intent-console .alert-banner').inner_text()
-            print('TEST_B: PASS (0 extra steps)')
+            # Close detail drawer via Escape and reset filter to verify 2,000-row pagination returns
+            page.keyboard.press('Escape')
+            page.locator('button:has-text("Show all payments")').click()
+            page.wait_for_function("() => document.querySelectorAll('tbody tr[data-testid^=\"tx-row-\"]').length === 50", timeout=15000)
+            print('TEST_B: PASS (0 extra steps + Escape close + 50/page pagination restored)')
 
-            # Test C: Manual 3-product selection + "Compare these three products."
+            # Test C: Manual 3-product selection + verify stale info banner clears on navigation
             page.click('nav.nav-list button:has-text("Products")')
             page.wait_for_url(f'{FE_URL}/app/products', timeout=10000)
+            assert page.locator('.intent-console .alert-banner.info').count() == 0
             cards = page.locator('.product-card')
             cards.nth(0).wait_for(state='visible', timeout=10000)
             cards.nth(0).click()

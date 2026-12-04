@@ -1,14 +1,20 @@
-import { eventStatusLabel, eventTone, objectiveTitle, runLabel, runTone } from '../lib/status';
-import type { NavTab, RunEvent, RunRecord, StructuredIntent, Transaction } from '../types';
+import { useEffect, useState } from 'react';
+import {
+  eventStatusLabel,
+  eventTone,
+  humanFailureReason,
+  objectiveTitle,
+  runLabel,
+  runTone,
+} from '../lib/status';
+import type { IntentContext, RunEvent, RunRecord, StructuredIntent } from '../types';
 
 interface InspectorProps {
   run: RunRecord | null;
   events: RunEvent[];
   interpreted: StructuredIntent | null;
+  originContext: IntentContext | null;
   clarification: { question: string; type?: string | null } | null;
-  currentService: NavTab;
-  selectedTransaction: Transaction | null;
-  selectedProductIds: string[];
   open: boolean;
   busy: boolean;
   onToggle: () => void;
@@ -22,10 +28,8 @@ export function Inspector({
   run,
   events,
   interpreted,
+  originContext,
   clarification,
-  currentService,
-  selectedTransaction,
-  selectedProductIds,
   open,
   busy,
   onToggle,
@@ -34,6 +38,14 @@ export function Inspector({
   onCancel,
   onOpenActivity,
 }: InspectorProps) {
+  const [scopePage, setScopePage] = useState(0);
+  const [showAllTargets, setShowAllTargets] = useState(false);
+
+  useEffect(() => {
+    setScopePage(0);
+    setShowAllTargets(false);
+  }, [run?.id]);
+
   if (!run && !clarification) return null;
 
   const tone = run ? runTone(run.status) : 'amber';
@@ -48,32 +60,169 @@ export function Inspector({
   const serverEvents = events.filter((e) => e.status === 'server_verified');
   const uiEvents = events.filter((e) => e.status === 'ui_confirmed');
   const retryAllowed = Boolean(run?.status === 'failed' && run?.result?.retry_allowed);
+  const isApprovalPending = Boolean(run && run.status === 'planned' && run.plan.requires_approval);
   const outcomeMsg =
     (typeof run?.result?.message === 'string' && run.result.message) ||
     (typeof run?.result?.error === 'string' && run.result.error) ||
     run?.plan?.reason ||
     null;
 
+  const pageSize = 10;
+  const totalScopePages = Math.max(1, Math.ceil(targets.length / pageSize));
+  const visibleTargets = showAllTargets
+    ? targets
+    : targets.slice(scopePage * pageSize, (scopePage + 1) * pageSize);
+
+  const ctxLabel = originContext
+    ? [
+        originContext.current_view,
+        originContext.transaction_reference ? originContext.transaction_reference : null,
+        originContext.product_ids?.length ? `${originContext.product_ids.length} products` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : 'overview';
+
   return (
-    <section className={`inspector ${open ? '' : 'collapsed'}`} aria-live="polite">
+    <section className={`inspector ${open || isApprovalPending || retryAllowed || Boolean(clarification) ? '' : 'collapsed'}`} aria-live="polite">
       <div className="inspector-head">
-        <div>
-          <p className="eyebrow">Workflow inspector</p>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="eyebrow">Workflow</span>
           <strong>{title}</strong>
+          {run && (
+            <span className="muted" style={{ fontSize: 13 }}>
+              {steps.length} step{steps.length === 1 ? '' : 's'}
+              {eliminated.length > 0 ? ` · ${eliminated.length} skipped by context` : ''}
+            </span>
+          )}
         </div>
         <div className="inspector-actions">
           <span className={`pill ${tone}`}>{label}</span>
           <button className="quiet" onClick={onToggle} type="button">
-            {open ? 'Collapse' : 'Expand'}
+            {open ? 'Hide details' : 'View workflow'}
           </button>
         </div>
       </div>
+
+      {isApprovalPending && run && (
+        <div className="metric inspector-callout approval" data-testid="approval-gate-panel" style={{ marginTop: 10 }}>
+          <div className="inspector-head">
+            <div>
+              <p className="eyebrow">Exact-scope approval required</p>
+              <b>
+                Proposing {targets.length} support ticket{targets.length === 1 ? '' : 's'}
+                {run.intent.time_range_days ? ` (last ${run.intent.time_range_days} days)` : ''}
+              </b>
+            </div>
+            {excluded && (
+              <span className="muted" style={{ fontSize: 13 }}>
+                Failed in range: {excluded.total_failed_in_range ?? targets.length} · Already ticketed (excluded):{' '}
+                {excluded.already_have_ticket ?? 0} · Eligible: {excluded.eligible_without_ticket ?? targets.length}
+              </span>
+            )}
+          </div>
+
+          {targets.length > 0 && (
+            <>
+              <div className="table" style={{ marginTop: 8, maxHeight: 280, overflowY: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Reference</th>
+                      <th>Merchant</th>
+                      <th>Amount</th>
+                      <th>Failure reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleTargets.map((t) => (
+                      <tr key={t.id}>
+                        <td className="mono">{t.reference}</td>
+                        <td>{t.customer_label}</td>
+                        <td className="mono">₹{(t.amount_minor / 100).toLocaleString('en-IN')}</td>
+                        <td>{humanFailureReason(t.failure_code)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {targets.length > pageSize && (
+                <div className="toolbar" style={{ marginTop: 8, justifyContent: 'space-between' }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    {showAllTargets
+                      ? `Showing all ${targets.length} targets`
+                      : `Showing ${scopePage * pageSize + 1}–${Math.min((scopePage + 1) * pageSize, targets.length)} of ${targets.length}`}
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    {!showAllTargets && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          disabled={scopePage === 0}
+                          onClick={() => setScopePage((p) => Math.max(0, p - 1))}
+                        >
+                          Prev
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          disabled={scopePage + 1 >= totalScopePages}
+                          onClick={() => setScopePage((p) => p + 1)}
+                        >
+                          Next
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => setShowAllTargets((v) => !v)}
+                    >
+                      {showAllTargets ? 'Paginate (10/page)' : `Show all ${targets.length} records`}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          <div className="toolbar" style={{ marginTop: 10 }}>
+            <button className="btn btn-ghost" onClick={onCancel} type="button" disabled={busy}>
+              Cancel
+            </button>
+            <button className="btn btn-primary" onClick={onApprove} type="button" disabled={busy}>
+              {busy ? 'Executing…' : `Approve & Execute (${targets.length})`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {clarification && (
+        <div className="metric inspector-callout" style={{ marginTop: 10 }}>
+          <p className="eyebrow">Clarification required</p>
+          <b>{clarification.question}</b>
+        </div>
+      )}
+
+      {retryAllowed && (
+        <div className="metric inspector-callout" style={{ marginTop: 10 }}>
+          <p className="eyebrow">Recoverable failure</p>
+          <b>{outcomeMsg || 'A transient error occurred.'}</b>
+          <div className="toolbar">
+            <button className="btn btn-primary" onClick={onRetry} type="button" disabled={busy}>
+              Retry safely
+            </button>
+          </div>
+        </div>
+      )}
 
       {open && (
         <div className="inspector-body">
           <dl className="inspector-meta">
             <div>
-              <dt>Objective</dt>
+              <dt>Original objective</dt>
               <dd>{run?.intent.raw_text || interpreted?.raw_text || '—'}</dd>
             </div>
             <div>
@@ -88,12 +237,8 @@ export function Inspector({
               </dd>
             </div>
             <div>
-              <dt>Application context</dt>
-              <dd>
-                {currentService}
-                {selectedTransaction ? ` · ${selectedTransaction.reference}` : ''}
-                {selectedProductIds.length ? ` · ${selectedProductIds.length} products` : ''}
-              </dd>
+              <dt>Origin context (when submitted)</dt>
+              <dd>{ctxLabel}</dd>
             </div>
           </dl>
 
@@ -126,7 +271,7 @@ export function Inspector({
           {run && (
             <p className="inspector-stats">
               <span>{steps.length} planned actions</span>
-              <span>Cost {run.plan.total_cost}</span>
+              <span>Graph cost {run.plan.total_cost}</span>
               <span>{eliminated.length} eliminated</span>
               {typeof run.plan.explored_states === 'number' && <span>{run.plan.explored_states} states explored</span>}
               <span>{run.intent.parser_source}</span>
@@ -187,55 +332,6 @@ export function Inspector({
                   <span className="mono">{new Date(e.created_at).toLocaleTimeString()}</span>
                 </div>
               ))}
-            </div>
-          )}
-
-          {clarification && (
-            <div className="metric inspector-callout">
-              <p className="eyebrow">Clarification required</p>
-              <b>{clarification.question}</b>
-            </div>
-          )}
-
-          {run && run.status === 'planned' && run.plan.requires_approval && (
-            <div className="metric inspector-callout approval" data-testid="approval-gate-panel">
-              <p className="eyebrow">Approval required</p>
-              <b>Confirm exact write scope ({targets.length} eligible record{targets.length === 1 ? '' : 's'})</b>
-              {targets.length > 0 && (
-                <ul>
-                  {targets.slice(0, 8).map((t) => (
-                    <li key={t.id}>
-                      <span className="mono">{t.reference}</span> — {t.customer_label} (₹{(t.amount_minor / 100).toLocaleString('en-IN')})
-                    </li>
-                  ))}
-                  {targets.length > 8 && <li>…and {targets.length - 8} more record(s)</li>}
-                </ul>
-              )}
-              {excluded && (
-                <p className="muted">
-                  In range: {excluded.total_failed_in_range ?? 0} · Already ticketed: {excluded.already_have_ticket ?? 0} · Eligible: {excluded.eligible_without_ticket ?? 0}
-                </p>
-              )}
-              <div className="toolbar">
-                <button className="btn btn-ghost" onClick={onCancel} type="button" disabled={busy}>
-                  Cancel
-                </button>
-                <button className="btn btn-primary" onClick={onApprove} type="button" disabled={busy}>
-                  Approve &amp; Execute
-                </button>
-              </div>
-            </div>
-          )}
-
-          {retryAllowed && (
-            <div className="metric inspector-callout">
-              <p className="eyebrow">Recoverable failure</p>
-              <b>{outcomeMsg || 'A transient error occurred.'}</b>
-              <div className="toolbar">
-                <button className="btn btn-primary" onClick={onRetry} type="button" disabled={busy}>
-                  Retry safely
-                </button>
-              </div>
             </div>
           )}
 

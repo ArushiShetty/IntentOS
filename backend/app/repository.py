@@ -425,6 +425,33 @@ class Repository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        rows, _ = self.list_transactions_with_count(
+            workspace_id,
+            status=status,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            search=search,
+            unresolved_only=unresolved_only,
+            min_amount_minor=min_amount_minor,
+            max_amount_minor=max_amount_minor,
+            limit=limit,
+            offset=offset,
+        )
+        return rows
+
+    def list_transactions_with_count(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        search: str | None = None,
+        unresolved_only: bool = False,
+        min_amount_minor: int | None = None,
+        max_amount_minor: int | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
         conn = self._connect()
         try:
             clauses = ['t.workspace_id = ?']
@@ -453,7 +480,19 @@ class Repository:
                 params.extend([term, term, term])
 
             where_sql = ' AND '.join(clauses)
-            params.extend([max(1, min(limit, 200)), max(0, offset)])
+            total_count = int(
+                conn.execute(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM transactions t
+                    LEFT JOIN tickets tk
+                      ON tk.workspace_id = t.workspace_id AND tk.transaction_id = t.id
+                    WHERE {where_sql}
+                    """,
+                    params,
+                ).fetchone()[0]
+            )
+            page_params = [*params, max(1, min(limit, 200)), max(0, offset)]
             rows = conn.execute(
                 f"""
                 SELECT
@@ -467,9 +506,9 @@ class Repository:
                 ORDER BY t.created_at DESC, t.reference ASC
                 LIMIT ? OFFSET ?
                 """,
-                params,
+                page_params,
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [dict(r) for r in rows], total_count
         finally:
             self._close(conn)
 
@@ -502,7 +541,8 @@ class Repository:
                 SELECT
                   t.*,
                   tk.id AS ticket_id,
-                  tk.status AS ticket_status
+                  tk.status AS ticket_status,
+                  tk.summary AS ticket_summary
                 FROM transactions t
                 LEFT JOIN tickets tk
                   ON tk.workspace_id = t.workspace_id AND tk.transaction_id = t.id
@@ -958,6 +998,55 @@ class Repository:
             }
         finally:
             self._close(conn)
+
+    def get_overview_metrics(self, workspace_id: str, days: int = 180) -> dict[str, Any]:
+        from datetime import timedelta
+
+        now = datetime.now(timezone.utc)
+        from_iso = (now - timedelta(days=days)).isoformat()
+        to_iso = (now + timedelta(days=1)).isoformat()
+        summary = self.get_monthly_report_summary(workspace_id, from_iso, to_iso)
+        breakdown = summary.get('status_breakdown') or {}
+        total_tx = int(summary.get('total_transactions') or 0)
+        failed_tx = int(breakdown.get('failed') or 0)
+        succeeded_tx = int(breakdown.get('succeeded') or 0)
+        rate = round((succeeded_tx / total_tx) * 100.0, 1) if total_tx > 0 else 0.0
+
+        conn = self._connect()
+        try:
+            failed_without_tickets = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM transactions t
+                    LEFT JOIN tickets tk
+                      ON tk.workspace_id = t.workspace_id AND tk.transaction_id = t.id
+                    WHERE t.workspace_id = ? AND t.status = 'failed'
+                      AND t.created_at >= ? AND t.created_at < ?
+                      AND tk.id IS NULL
+                    """,
+                    (workspace_id, from_iso, to_iso),
+                ).fetchone()[0]
+            )
+            open_tickets = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM tickets WHERE workspace_id = ? AND status = 'open'",
+                    (workspace_id,),
+                ).fetchone()[0]
+            )
+        finally:
+            self._close(conn)
+
+        return {
+            'workspace_id': workspace_id,
+            'period_label': f'Last {days} days (workspace-wide)',
+            'total_transactions': total_tx,
+            'failed_transactions': failed_tx,
+            'succeeded_transactions': succeeded_tx,
+            'succeeded_rate_pct': rate,
+            'failed_without_tickets': failed_without_tickets,
+            'open_tickets': open_tickets,
+        }
 
     @staticmethod
     def _decode_run(row: dict[str, Any]) -> dict[str, Any]:

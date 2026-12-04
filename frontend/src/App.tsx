@@ -31,6 +31,7 @@ import type {
   IntentContext,
   MonthlyReport,
   NavTab,
+  OverviewMetrics,
   Product,
   ProductFilters,
   RunEvent,
@@ -78,7 +79,11 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Shared typed application state across all services
+  const [overview, setOverview] = useState<OverviewMetrics | null>(null);
   const [transactions, setTransactions] = useState<Transaction[] | null>(null);
+  const [txTotalCount, setTxTotalCount] = useState<number | null>(null);
+  const [txLoading, setTxLoading] = useState(false);
+  const [txError, setTxError] = useState<string | null>(null);
   const [products, setProducts] = useState<Product[] | null>(null);
   const [tickets, setTickets] = useState<Ticket[] | null>(null);
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
@@ -121,6 +126,7 @@ export function App() {
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const [activeEvents, setActiveEvents] = useState<RunEvent[]>([]);
   const [activeInterpreted, setActiveInterpreted] = useState<StructuredIntent | null>(null);
+  const [runOriginContext, setRunOriginContext] = useState<IntentContext | null>(null);
   const [clarification, setClarification] = useState<{ question: string; type?: string | null } | null>(null);
   const [bannerNotice, setBannerNotice] = useState<{ kind: 'info' | 'gate' | 'danger'; message: string } | null>(null);
   const intentInputRef = useRef<HTMLInputElement>(null);
@@ -133,6 +139,8 @@ export function App() {
     }
     setPathname(nextPath);
     setMobileNav(false);
+    setInspectorOpen(false);
+    setBannerNotice((prev) => (prev?.kind === 'info' ? null : prev));
   }, []);
 
   useEffect(() => {
@@ -207,13 +215,25 @@ export function App() {
     const tab = tabFromPath(pathname);
     const tasks: Promise<unknown>[] = [];
 
-    if ((tab === 'overview' || tab === 'transactions') && transactions === null) {
-      tasks.push(api.listTransactions(undefined, { limit: 50 }).then((r) => setTransactions(r.items)));
+    if (tab === 'overview' && overview === null) {
+      tasks.push(api.getOverview(180).then((r) => setOverview(r)));
+    }
+    if (tab === 'transactions' && transactions === null) {
+      setTxLoading(true);
+      tasks.push(
+        api
+          .listTransactions(undefined, { limit: 50 })
+          .then((r) => {
+            setTransactions(r.items);
+            setTxTotalCount(r.total_count ?? r.items.length);
+          })
+          .finally(() => setTxLoading(false)),
+      );
     }
     if (tab === 'products' && products === null) {
       tasks.push(api.listProducts(undefined, { limit: 50 }).then((r) => setProducts(r.items)));
     }
-    if ((tab === 'overview' || tab === 'tickets') && tickets === null) {
+    if (tab === 'tickets' && tickets === null) {
       tasks.push(api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)));
     }
     if ((tab === 'overview' || tab === 'history') && runs === null) {
@@ -229,12 +249,20 @@ export function App() {
         }
       });
     }
-  }, [session, pathname, transactions, products, tickets, runs, navigate]);
+  }, [session, pathname, overview, transactions, products, tickets, runs, navigate]);
 
   const refreshAfterWrite = useCallback(async () => {
     const tasks: Promise<unknown>[] = [];
+    if (overview !== null) {
+      tasks.push(api.getOverview(180).then((r) => setOverview(r)));
+    }
     if (transactions !== null) {
-      tasks.push(api.listTransactions(undefined, { limit: 50, offset: txPage * 50 }).then((r) => setTransactions(r.items)));
+      tasks.push(
+        api.listTransactions(undefined, { limit: 50, offset: txPage * 50 }).then((r) => {
+          setTransactions(r.items);
+          setTxTotalCount(r.total_count ?? r.items.length);
+        }),
+      );
     }
     if (tickets !== null) {
       tasks.push(api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)));
@@ -243,7 +271,7 @@ export function App() {
       tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
     }
     await Promise.all(tasks);
-  }, [transactions, tickets, runs, txPage]);
+  }, [overview, transactions, tickets, runs, txPage]);
 
   const handleSelectTransaction = useCallback((tx: Transaction | null, openDetail: boolean) => {
     if (tx) {
@@ -265,13 +293,22 @@ export function App() {
   const fetchTransactionsPage = useCallback(
     async (page: number, nextFilters: TransactionFilters) => {
       if (!session) return;
-      const res = await api.listTransactions(undefined, {
-        limit: 50,
-        offset: page * 50,
-        status: nextFilters.status !== 'all' ? nextFilters.status : undefined,
-        search: nextFilters.search.trim() || undefined,
-      });
-      setTransactions(res.items);
+      setTxLoading(true);
+      setTxError(null);
+      try {
+        const res = await api.listTransactions(undefined, {
+          limit: 50,
+          offset: page * 50,
+          status: nextFilters.status !== 'all' ? nextFilters.status : undefined,
+          search: nextFilters.search.trim() || undefined,
+        });
+        setTransactions(res.items);
+        setTxTotalCount(res.total_count ?? res.items.length);
+      } catch (err: unknown) {
+        setTxError(err instanceof Error ? err.message : 'Unable to load transactions.');
+      } finally {
+        setTxLoading(false);
+      }
     },
     [session],
   );
@@ -335,16 +372,25 @@ export function App() {
 
       const comparison = run.result?.comparison as { products?: Product[] } | undefined;
       const rep = (run.result?.report || null) as MonthlyReport | null;
+      const filteredTxs = (run.result?.transactions || null) as Transaction[] | null;
+      const filteredTickets = (run.result?.tickets || null) as Ticket[] | null;
       const createdTickets = (run.result?.created_tickets || []) as Ticket[];
       if (createdTickets.length > 0) {
         setLastCreatedTicketIds(createdTickets.map((t) => t.id));
       }
 
       if (interpreted?.objective === 'filter_payments') {
+        if (Array.isArray(filteredTxs)) {
+          setTransactions(filteredTxs);
+          setTxTotalCount(filteredTxs.length);
+          setTxPage(0);
+        }
         setActiveIntentFilters({
           ...(interpreted.filters || {}),
           ...(interpreted.time_range_days ? { time_range_days: interpreted.time_range_days } : {}),
         });
+      } else if (interpreted?.objective === 'list_tickets' && Array.isArray(filteredTickets)) {
+        setTickets(filteredTickets);
       } else if (interpreted?.objective === 'triage_failed_payments' && createdTickets.length > 0) {
         setActiveIntentFilters({});
       }
@@ -418,6 +464,8 @@ export function App() {
         last_created_ticket_ids: lastCreatedTicketIds,
         selected_ticket_id: selectedTicketId,
       };
+      setRunOriginContext(ctx);
+      setInspectorOpen(false);
 
       try {
         const interpreted = await api.interpretIntent(undefined, trimmed, ctx);
@@ -527,7 +575,9 @@ export function App() {
   function handleLogout() {
     clearStoredSession();
     setSession(null);
+    setOverview(null);
     setTransactions(null);
+    setTxTotalCount(null);
     setProducts(null);
     setTickets(null);
     setRuns(null);
@@ -539,6 +589,7 @@ export function App() {
     setActiveRun(null);
     setActiveEvents([]);
     setActiveInterpreted(null);
+    setRunOriginContext(null);
     setClarification(null);
     setBannerNotice(null);
     setLastCreatedTicketIds([]);
@@ -586,9 +637,6 @@ export function App() {
   const prodList = products ?? [];
   const tkList = tickets ?? [];
   const runList = runs ?? [];
-  const failedTxs = txList.filter((t) => t.status === 'failed');
-  const unresolvedFailed = failedTxs.filter((t) => !t.ticket_id);
-  const openTicketsCount = tkList.filter((t) => t.status === 'open').length;
   const compactConsole = activeTab !== 'overview';
 
   return (
@@ -757,10 +805,8 @@ export function App() {
             run={activeRun}
             events={activeEvents}
             interpreted={activeInterpreted}
+            originContext={runOriginContext}
             clarification={clarification}
-            currentService={activeTab}
-            selectedTransaction={selectedTransaction}
-            selectedProductIds={selectedProductIds}
             open={inspectorOpen}
             busy={intentBusy}
             onToggle={() => setInspectorOpen((o) => !o)}
@@ -782,26 +828,31 @@ export function App() {
                   <p className="eyebrow">Overview</p>
                   <h1>Operational snapshot</h1>
                   <p>
-                    {session.workspace_name} · signed in as {session.name} ({session.role}).
+                    {session.workspace_name} · signed in as {session.name} ({session.role}) ·{' '}
+                    {overview?.period_label || 'Workspace metrics'}.
                   </p>
                 </div>
 
                 <div className="metrics">
                   <div className="metric">
-                    <span>Transactions loaded (page 1)</span>
-                    <b>{txList.length}</b>
+                    <span>Total transactions</span>
+                    <b>{overview ? overview.total_transactions.toLocaleString('en-IN') : '—'}</b>
                   </div>
                   <div className="metric">
-                    <span>Failed payments (page 1)</span>
-                    <b>{failedTxs.length}</b>
+                    <span>Failed transactions</span>
+                    <b>
+                      {overview
+                        ? `${overview.failed_transactions.toLocaleString('en-IN')} (${overview.succeeded_rate_pct}% settled)`
+                        : '—'}
+                    </b>
                   </div>
                   <div className="metric">
                     <span>Failed without tickets</span>
-                    <b>{unresolvedFailed.length}</b>
+                    <b>{overview ? overview.failed_without_tickets.toLocaleString('en-IN') : '—'}</b>
                   </div>
                   <div className="metric">
                     <span>Open support tickets</span>
-                    <b>{openTicketsCount}</b>
+                    <b>{overview ? overview.open_tickets.toLocaleString('en-IN') : '—'}</b>
                   </div>
                 </div>
 
@@ -810,7 +861,7 @@ export function App() {
                     <button type="button" onClick={() => void launchIntent('Show failed payments.')}>
                       <Wallet size={16} />
                       <h3>Failed payments need attention</h3>
-                      <p>Inspect failed transactions and create missing support tickets.</p>
+                      <p>Inspect failed transactions across the workspace.</p>
                     </button>
                   </article>
                   <article>
@@ -827,13 +878,30 @@ export function App() {
                       <p>Aggregate the previous calendar month and export CSV.</p>
                     </button>
                   </article>
-                  <article>
-                    <button type="button" onClick={() => navigate('/app/products')}>
-                      <Package size={16} />
-                      <h3>Products catalogue</h3>
-                      <p>Search and compare products side by side.</p>
-                    </button>
-                  </article>
+                  {session.role !== 'viewer' ? (
+                    <article>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void launchIntent(
+                            'Create support tickets for failed payments without tickets in the last 7 days.',
+                          )
+                        }
+                      >
+                        <Package size={16} />
+                        <h3>Triage unresolved failures</h3>
+                        <p>Review exact-scope failed payments from the last 7 days.</p>
+                      </button>
+                    </article>
+                  ) : (
+                    <article>
+                      <button type="button" onClick={() => navigate('/app/products')}>
+                        <Package size={16} />
+                        <h3>Products catalogue</h3>
+                        <p>Search and compare products side by side.</p>
+                      </button>
+                    </article>
+                  )}
                 </div>
 
                 <div className="table" style={{ marginTop: 18 }}>
@@ -887,10 +955,13 @@ export function App() {
               <TransactionsView
                 role={session.role}
                 transactions={txList}
+                totalCount={txTotalCount}
                 selectedTransaction={selectedTransaction}
                 detailOpen={detailOpen}
                 filters={transactionFilters}
                 page={txPage}
+                loading={txLoading}
+                error={txError}
                 onPageChange={handleTxPageChange}
                 onFiltersChange={handleTransactionFiltersChange}
                 onSelectTransaction={handleSelectTransaction}

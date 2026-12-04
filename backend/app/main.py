@@ -185,6 +185,15 @@ def create_app(db_path: str | None = None) -> FastAPI:
             'auth_mode': actor.auth_mode,
         }
 
+    # --- Overview ---
+
+    @app.get('/overview')
+    def get_overview(
+        days: int = Query(default=180, ge=1, le=365),
+        actor: ActorContext = Depends(get_actor),
+    ) -> dict[str, Any]:
+        return repo.get_overview_metrics(actor.workspace_id, days=days)
+
     # --- Payments ---
 
     @app.get('/transactions')
@@ -200,7 +209,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
     ) -> dict[str, Any]:
-        items = repo.list_transactions(
+        items, total_count = repo.list_transactions_with_count(
             actor.workspace_id,
             status=status_filter,
             from_iso=from_iso,
@@ -212,7 +221,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
             limit=limit,
             offset=offset,
         )
-        return {'workspace_id': actor.workspace_id, 'items': items, 'limit': limit, 'offset': offset}
+        return {
+            'workspace_id': actor.workspace_id,
+            'items': items,
+            'total_count': total_count,
+            'limit': limit,
+            'offset': offset,
+        }
 
     @app.get('/transactions/{transaction_id}')
     def get_transaction(transaction_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:

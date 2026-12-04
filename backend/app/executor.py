@@ -205,7 +205,14 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
     if action_name == 'SET_TRANSACTION_FILTERS':
         return {
             'type': 'SET_TRANSACTION_FILTERS',
-            'params': {'status': filters.get('status', 'failed'), 'search': ''},
+            'params': {
+                'status': filters.get('status', 'all'),
+                'search': filters.get('search', ''),
+                'min_amount_minor': filters.get('min_amount_minor'),
+                'time_range_days': intent.get('time_range_days'),
+                'date_from': filters.get('date_from'),
+                'date_to': filters.get('date_to'),
+            },
         }
 
     if action_name in ('SELECT_TRANSACTION', 'OPEN_TRANSACTION_DETAIL'):
@@ -313,17 +320,27 @@ def _execute_step(
 
     if action_name == 'query_unresolved_failed':
         approved_ids = set(plan_obj.get('target_transaction_ids') or [])
-        days = intent.get('time_range_days') or 7
-        from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        unresolved = repo.list_transactions(
-            ws_id,
-            status='failed',
-            from_iso=from_iso,
-            unresolved_only=True,
-            min_amount_minor=filters.get('min_amount_minor'),
-            limit=200,
-        )
-        scoped = [tx for tx in unresolved if tx['id'] in approved_ids]
+        single_ref = intent.get('transaction_reference')
+        single_id = intent.get('transaction_id')
+        if single_ref or single_id:
+            tx = (
+                repo.get_transaction(ws_id, single_id)
+                if single_id
+                else repo.get_transaction_by_reference(ws_id, single_ref)
+            )
+            scoped = [tx] if (tx and tx['id'] in approved_ids and not tx.get('ticket_id')) else []
+        else:
+            days = intent.get('time_range_days') or 7
+            from_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            unresolved = repo.list_transactions(
+                ws_id,
+                status='failed',
+                from_iso=from_iso,
+                unresolved_only=True,
+                min_amount_minor=filters.get('min_amount_minor'),
+                limit=200,
+            )
+            scoped = [tx for tx in unresolved if tx['id'] in approved_ids]
         bag['unresolved_failed'] = scoped
         return {'approved_scope_count': len(approved_ids), 'eligible_count': len(scoped), 'references': [tx['reference'] for tx in scoped]}
 

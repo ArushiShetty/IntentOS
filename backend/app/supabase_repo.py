@@ -105,6 +105,33 @@ class SupabaseRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        rows, _ = self.list_transactions_with_count(
+            workspace_id,
+            status=status,
+            from_iso=from_iso,
+            to_iso=to_iso,
+            search=search,
+            unresolved_only=unresolved_only,
+            min_amount_minor=min_amount_minor,
+            max_amount_minor=max_amount_minor,
+            limit=limit,
+            offset=offset,
+        )
+        return rows
+
+    def list_transactions_with_count(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        from_iso: str | None = None,
+        to_iso: str | None = None,
+        search: str | None = None,
+        unresolved_only: bool = False,
+        min_amount_minor: int | None = None,
+        max_amount_minor: int | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('select', '*,tickets(id,status)'),
@@ -128,12 +155,14 @@ class SupabaseRepository:
         if search and search.strip():
             term = search.strip()
             params.append(('or', f'(reference.ilike.*{term}*,customer_label.ilike.*{term}*,failure_code.ilike.*{term}*)'))
-        resp = self._request('GET', '/transactions', params=params)
+        resp = self._request('GET', '/transactions', params=params, extra_headers={'Prefer': 'count=exact'})
         resp.raise_for_status()
         rows = [self._normalize_tx(r) for r in resp.json()]
         if unresolved_only:
             rows = [r for r in rows if not r.get('ticket_id')]
-        return rows
+        cr = resp.headers.get('content-range', '')
+        total_count = int(cr.split('/')[-1]) if '/' in cr and cr.split('/')[-1].isdigit() else len(rows)
+        return rows, total_count
 
     def get_transaction(self, workspace_id: str, transaction_id: str) -> dict[str, Any] | None:
         params: list[tuple[str, str]] = [
@@ -152,7 +181,7 @@ class SupabaseRepository:
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('reference', f'ilike.{reference.strip()}'),
-            ('select', '*,tickets(id,status)'),
+            ('select', '*,tickets(id,status,summary)'),
             ('limit', '1'),
         ]
         resp = self._request('GET', '/transactions', params=params)
@@ -481,6 +510,58 @@ class SupabaseRepository:
         resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else {}
+
+    def get_overview_metrics(self, workspace_id: str, days: int = 180) -> dict[str, Any]:
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        from_iso = (now - timedelta(days=days)).isoformat()
+        to_iso = (now + timedelta(days=1)).isoformat()
+        summary = self.get_monthly_report_summary(workspace_id, from_iso, to_iso)
+        breakdown = summary.get('status_breakdown') or {}
+        total_tx = int(summary.get('total_transactions') or 0)
+        failed_tx = int(breakdown.get('failed') or 0)
+        succeeded_tx = int(breakdown.get('succeeded') or 0)
+        rate = round((succeeded_tx / total_tx) * 100.0, 1) if total_tx > 0 else 0.0
+
+        tk_resp = self._request(
+            'GET',
+            '/tickets',
+            params=[('workspace_id', f'eq.{workspace_id}'), ('status', 'eq.open'), ('select', 'id'), ('limit', '1')],
+            extra_headers={'Prefer': 'count=exact'},
+        )
+        tk_resp.raise_for_status()
+        cr_open = tk_resp.headers.get('content-range', '')
+        open_tickets = int(cr_open.split('/')[-1]) if '/' in cr_open and cr_open.split('/')[-1].isdigit() else 0
+
+        ticketed_failed_resp = self._request(
+            'GET',
+            '/transactions',
+            params=[
+                ('workspace_id', f'eq.{workspace_id}'),
+                ('status', 'eq.failed'),
+                ('created_at', f'gte.{from_iso}'),
+                ('created_at', f'lt.{to_iso}'),
+                ('select', 'id,tickets!inner(id)'),
+                ('limit', '1'),
+            ],
+            extra_headers={'Prefer': 'count=exact'},
+        )
+        ticketed_failed_resp.raise_for_status()
+        cr_tf = ticketed_failed_resp.headers.get('content-range', '')
+        ticketed_failed = int(cr_tf.split('/')[-1]) if '/' in cr_tf and cr_tf.split('/')[-1].isdigit() else 0
+        failed_without_tickets = max(0, failed_tx - ticketed_failed)
+
+        return {
+            'workspace_id': workspace_id,
+            'period_label': f'Last {days} days (workspace-wide)',
+            'total_transactions': total_tx,
+            'failed_transactions': failed_tx,
+            'succeeded_transactions': succeeded_tx,
+            'succeeded_rate_pct': rate,
+            'failed_without_tickets': failed_without_tickets,
+            'open_tickets': open_tickets,
+        }
 
     def add_run_event(self, run_id: str, action: str, status: str, detail: dict[str, Any]) -> dict[str, Any]:
         resp = self._request(

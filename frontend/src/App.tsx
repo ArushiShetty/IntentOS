@@ -377,6 +377,11 @@ export function App() {
       const createdTickets = (run.result?.created_tickets || []) as Ticket[];
       if (createdTickets.length > 0) {
         setLastCreatedTicketIds(createdTickets.map((t) => t.id));
+        setTickets((prev) => {
+          const existingIds = new Set((prev || []).map((t) => t.id));
+          const fresh = createdTickets.filter((t) => !existingIds.has(t.id));
+          return [...fresh, ...(prev || [])];
+        });
       }
 
       if (interpreted?.objective === 'filter_payments') {

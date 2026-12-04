@@ -120,6 +120,10 @@ def main() -> int:
 
             # Sign in as operator
             _login_ui(page, 'operator@intentos.local')
+            page.wait_for_function(
+                "() => !document.querySelector('.metrics .metric b')?.textContent?.includes('—')",
+                timeout=15000,
+            )
             page.screenshot(path=str(SHOT_DIR / '03_overview.png'))
 
             # Test A + O: From Overview, submit "Find why PAY-SYN-1001 failed."
@@ -204,6 +208,7 @@ def main() -> int:
             approve_btn.wait_for(state='visible', timeout=15000)
             approve_btn.click()
             page.wait_for_url(f'{FE_URL}/app/tickets', timeout=20000)
+            page.locator('tr.highlighted-row').first.wait_for(state='visible', timeout=15000)
             page.screenshot(path=str(SHOT_DIR / '07_support_and_inspector.png'))
             print('TEST_G: PASS (approved write -> verified -> navigated to Support)')
 

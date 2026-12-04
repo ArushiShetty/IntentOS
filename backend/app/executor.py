@@ -254,9 +254,11 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
         }
 
     if action_name == 'OPEN_SUPPORT':
+        raw_status = filters.get('status')
+        tk_status = raw_status if raw_status in ('all', 'open', 'resolved') else 'all'
         return {
             'type': 'OPEN_SUPPORT',
-            'params': {'status': filters.get('status', 'all'), 'search': filters.get('search', '')},
+            'params': {'status': tk_status, 'search': filters.get('search', '') if obj == 'list_tickets' else ''},
         }
 
     if action_name == 'SELECT_TICKETS':

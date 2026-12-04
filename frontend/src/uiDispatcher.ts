@@ -160,7 +160,8 @@ export function dispatchUiActions(
         break;
       }
       case 'OPEN_SUPPORT': {
-        const st = (p.status as 'all' | 'open' | 'resolved') || 'all';
+        const st =
+          p.status === 'open' || p.status === 'resolved' || p.status === 'all' ? p.status : 'all';
         handlers.setTicketFilterStatus(st, []);
         confirmedActions.push('OPEN_SUPPORT');
         break;

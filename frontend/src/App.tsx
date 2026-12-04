@@ -14,7 +14,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
 import { flushSync } from 'react-dom';
 
@@ -23,6 +23,8 @@ import { clearStoredSession, getValidAccessToken, loadStoredSession } from './au
 import { HistoryView } from './components/HistoryView';
 import { Inspector, type RunLifecycle } from './components/Inspector';
 import { ProductsView } from './components/ProductsView';
+import { OverviewPaymentMix } from './components/OverviewPaymentMix';
+import { StudioOrbit } from './components/StudioOrbit';
 
 const LandingPage = lazy(() =>
   import('./components/LandingPage').then((m) => ({ default: m.LandingPage })),
@@ -70,6 +72,15 @@ const NAV_ITEMS: { id: NavTab; label: string; path: string; icon: typeof Home }[
   { id: 'history', label: 'Activity', path: '/app/history', icon: Activity },
 ];
 
+const OVERVIEW_SUGGESTIONS = [
+  { label: 'Investigate a payment', prompt: 'Find why PAY-SYN-1001 failed.' },
+  { label: 'Failed payments', prompt: 'Show failed payments.' },
+  { label: 'Open support tickets', prompt: 'Show open support tickets.' },
+  { label: 'Compare laptops', prompt: 'Compare three laptops under ₹80,000.' },
+  { label: 'Monthly report', prompt: "Prepare a report using last month's data." },
+  { label: 'Triage unresolved failures', prompt: 'Create support tickets for failed payments without tickets in the last 7 days.', writerOnly: true },
+];
+
 function getContextualSuggestions(
   tab: NavTab,
   role: SessionUser['role'],
@@ -113,21 +124,10 @@ function getContextualSuggestions(
       ...(role === 'admin' ? ["Show Priya's completed workflows."] : ['Find why PAY-SYN-1001 failed.']),
     ];
   }
-  if (role === 'viewer') {
-    return [
-      'Find why PAY-SYN-1001 failed.',
-      'Compare three laptops under ₹80,000.',
-      "Prepare a report using last month's data.",
-      'Find failed payments above ₹10,000.',
-      'Show my activity today.',
-    ];
-  }
-  return [
-    'Find why PAY-SYN-1001 failed.',
-    'Compare three laptops under ₹80,000.',
-    "Prepare a report using last month's data.",
-    'Create support tickets for failed payments without one in the last 7 days.',
-  ];
+  const prompts = OVERVIEW_SUGGESTIONS
+    .filter(({ writerOnly }) => !writerOnly || role !== 'viewer')
+    .map(({ prompt }) => prompt);
+  return role === 'viewer' ? [...prompts, 'Find failed payments above ₹10,000.', 'Show my activity today.'] : prompts;
 }
 
 function tabFromPath(pathname: string): NavTab {
@@ -294,6 +294,7 @@ export function App() {
     (nextPath: string) => {
       attemptSeqRef.current += 1;
       setIntentBusy(false);
+      setLifecycle((current) => ['interpreting', 'planning', 'executing'].includes(current) ? 'idle' : current);
       cancelPendingDestinationFocus();
       navigate(nextPath);
     },
@@ -304,6 +305,7 @@ export function App() {
     const onPop = () => {
       attemptSeqRef.current += 1;
       setIntentBusy(false);
+      setLifecycle((current) => ['interpreting', 'planning', 'executing'].includes(current) ? 'idle' : current);
       cancelPendingDestinationFocus();
       setPathname(window.location.pathname || '/');
     };
@@ -355,15 +357,9 @@ export function App() {
   const restoreSession = useCallback(async () => {
     setAuthChecking(true);
     setAuthError(null);
-    const token = await getValidAccessToken();
-    if (!token) {
-      setSession(null);
-      setAuthChecking(false);
-      return;
-    }
     try {
-      const me = await api.getMe();
-      setSession(me);
+      const token = await getValidAccessToken();
+      setSession(token ? await api.getMe() : null);
     } catch (err) {
       clearStoredSession();
       setSession(null);
@@ -377,14 +373,16 @@ export function App() {
     void restoreSession();
   }, [restoreSession]);
 
-  // Route guard for /app/*
   useEffect(() => {
     if (authChecking) return;
     if (pathname.startsWith('/app') && !session) {
       setReturnTo(pathname);
       navigate('/login');
+    } else if (pathname === '/login' && session) {
+      setReturnTo('/app/overview');
+      navigate(returnTo);
     }
-  }, [authChecking, navigate, pathname, session]);
+  }, [authChecking, navigate, pathname, returnTo, session]);
 
   // Lazy route-scoped data loading
   useEffect(() => {
@@ -886,6 +884,7 @@ export function App() {
       });
 
       if (outcome) {
+        setLifecycle('executing');
         const ticketSelection = uiActions.find((action) => action.type === 'SELECT_TICKETS')?.params;
         const selectedTicket = typeof ticketSelection?.selected_ticket_id === 'string' ? ticketSelection.selected_ticket_id : null;
         const ticketIds = Array.isArray(ticketSelection?.ticket_ids)
@@ -988,7 +987,7 @@ export function App() {
       setActiveInterpreted(null);
       setClarification(null);
       setBannerNotice(null);
-      setLifecycle('planning');
+      setLifecycle('interpreting');
 
       const ctx: IntentContext = {
         current_view: activeTab === 'transactions' && detailOpen && selectedTransaction ? 'transaction_detail' : activeTab,
@@ -1040,7 +1039,7 @@ export function App() {
           return;
         }
 
-        setLifecycle('executing');
+        setLifecycle('planning');
         const planned = await api.planRun(undefined, interpreted, ctx, true, false);
         if (attemptSeqRef.current !== attemptId) return;
         const { run, events } = planned;
@@ -1155,14 +1154,6 @@ export function App() {
     }
   }, [activeRun, activityFilters, activityPage, fetchRunsPage, intentBusy, runs]);
 
-  function handleAuthenticated() {
-    setAccountMenu(false);
-    void restoreSession().then(() => {
-      setAccountMenu(false);
-      navigate(returnTo.startsWith('/app') ? returnTo : '/app/overview');
-    });
-  }
-
   function handleLogout() {
     attemptSeqRef.current += 1;
     txReqSeqRef.current = 0;
@@ -1222,11 +1213,7 @@ export function App() {
     );
   }
 
-  if (pathname === '/login') {
-    if (session) {
-      navigate('/app/overview');
-      return null;
-    }
+  if (pathname === '/login' && !authChecking && !session) {
     return (
       <>
         {authError && (
@@ -1234,19 +1221,15 @@ export function App() {
             {authError}
           </div>
         )}
-        <Suspense fallback={<div className="login" style={{ minHeight: '100vh', background: 'var(--canvas)' }} />}>
-          <AuthGate onAuthenticated={handleAuthenticated} onNavigateHome={() => navigate('/')} />
+        <Suspense fallback={<p className="route-status" role="status">Loading sign-in…</p>}>
+          <AuthGate onAuthenticated={() => void restoreSession()} onNavigateHome={() => navigate('/')} />
         </Suspense>
       </>
     );
   }
 
-  if (authChecking || !session) {
-    return (
-      <div className="login" style={{ placeItems: 'center', display: 'grid' }}>
-        <p className="muted">Restoring workspace session…</p>
-      </div>
-    );
+  if (pathname === '/login' || authChecking || !session) {
+    return <p className="route-status" role="status">Checking workspace access…</p>;
   }
 
   const txList = transactions ?? [];
@@ -1271,7 +1254,7 @@ export function App() {
   }
 
   const consoleStateClass =
-    intentBusy || lifecycle === 'planning' || lifecycle === 'executing'
+    intentBusy
       ? 'is-active'
       : lifecycle === 'awaiting_approval'
         ? 'is-approval'
@@ -1281,13 +1264,8 @@ export function App() {
             ? 'is-verified'
             : '';
 
-  const pendingCount = overview
-    ? Math.max(0, overview.total_transactions - overview.succeeded_transactions - overview.failed_transactions)
-    : 0;
-  const distTotal = Math.max(1, overview?.total_transactions || 1);
-
   return (
-    <div className={`shell shell-enter ${collapsed ? 'collapsed' : ''}`}>
+    <div className={`shell ${collapsed ? 'collapsed' : ''}`}>
       <div className={`scrim ${mobileNav ? 'open' : ''}`} onClick={() => setMobileNav(false)} />
 
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
@@ -1300,7 +1278,12 @@ export function App() {
           </span>
         </div>
 
-        <nav className="nav-list" aria-label="Main navigation">
+        <nav
+          className="nav-list"
+          aria-label="Main navigation"
+          style={{ '--nav-index': NAV_ITEMS.findIndex((item) => item.id === activeTab) } as CSSProperties}
+        >
+          <span className="nav-indicator" aria-hidden="true" />
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -1308,6 +1291,7 @@ export function App() {
                 key={item.id}
                 type="button"
                 className={activeTab === item.id ? 'active' : ''}
+                aria-current={activeTab === item.id ? 'page' : undefined}
                 onClick={() => navigateFromUser(item.path)}
               >
                 <Icon size={16} />
@@ -1369,7 +1353,6 @@ export function App() {
             {accountMenu && (
               <div
                 className="metric account-menu"
-                style={{ position: 'absolute', right: 18, top: 58, zIndex: 12, width: 260 }}
               >
                 <p className="muted" style={{ marginTop: 0 }}>
                   Workspace: <b>{session.workspace_name}</b> ({session.role})
@@ -1382,71 +1365,101 @@ export function App() {
           </div>
         </header>
 
-        <div className="page">
-          <section className={`intent-console ${compactConsole ? 'compact' : ''} ${consoleStateClass}`.trim()}>
-            <div className="inspector-head">
-              <span className="eyebrow">Global intent</span>
-              <span className="console-context-note mono" data-testid="console-context-indicator">
-                Context: {consoleContextLabel}
-              </span>
-            </div>
+        <div className={compactConsole ? 'page' : 'page page-overview'}>
+          <div
+            className={compactConsole ? undefined : 'overview-stage'}
+            onPointerMove={compactConsole ? undefined : (event) => {
+              if (event.pointerType !== 'mouse' || !window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) return;
+              const surface = event.currentTarget;
+              const bounds = surface.getBoundingClientRect();
+              surface.style.setProperty('--studio-light-x', (event.clientX - bounds.left) + 'px');
+              surface.style.setProperty('--studio-light-y', (event.clientY - bounds.top) + 'px');
+            }}
+          >
+            {!compactConsole && (
+              <header className="overview-heading">
+                <div>
+                  <p>Good day, {session.name.split(' ')[0]}</p>
+                  <h1>Intent Studio</h1>
+                </div>
+                <StudioOrbit lifecycle={lifecycle} />
+              </header>
+            )}
+            <section className={`intent-console ${compactConsole ? 'compact' : ''} ${consoleStateClass}`.trim()}>
+              <div className="inspector-head">
+                <span className="eyebrow">{compactConsole ? 'Intent Console' : 'Run a workflow'}</span>
+                <span className="console-context-note mono" data-testid="console-context-indicator">
+                  Context: {consoleContextLabel}
+                </span>
+              </div>
 
-            <form
-              className="global-intent-form intent-row"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void launchIntent(intentQuery);
-              }}
-            >
-              <LayoutGrid size={16} />
-              <input
-                ref={intentInputRef}
-                type="text"
-                value={intentQuery}
-                onFocus={() => setConsoleSuggestionsOpen(true)}
-                onBlur={() => window.setTimeout(() => setConsoleSuggestionsOpen(false), 180)}
-                onChange={(e) => setIntentQuery(e.target.value)}
-                placeholder="Describe what you want to accomplish (e.g. Find why PAY-SYN-1001 failed)"
-                aria-label="Global intent bar"
-                aria-busy={intentBusy}
-                disabled={intentBusy}
-              />
-              <button className="btn btn-primary" type="submit" disabled={intentBusy || !intentQuery.trim()}>
-                {intentBusy ? 'Running…' : 'Run intent'} <Send size={14} />
-              </button>
-            </form>
-
-            {bannerNotice && (
-              <div
-                className={`alert-banner ${bannerNotice.kind}`}
-                role="status"
-                style={{
-                  marginTop: 10,
-                  padding: '8px 12px',
-                  borderRadius: 10,
-                  border: '1px solid var(--border)',
-                  background:
-                    bannerNotice.kind === 'danger'
-                      ? 'rgba(255, 92, 122, 0.14)'
-                      : bannerNotice.kind === 'gate'
-                        ? 'rgba(255, 182, 149, 0.12)'
-                        : 'rgba(61, 220, 151, 0.10)',
+              <form
+                className="global-intent-form intent-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void launchIntent(intentQuery);
                 }}
               >
-                {bannerNotice.message}
-              </div>
-            )}
+                <LayoutGrid size={16} />
+                <input
+                  ref={intentInputRef}
+                  type="text"
+                  value={intentQuery}
+                  onFocus={() => setConsoleSuggestionsOpen(true)}
+                  onBlur={() => window.setTimeout(() => setConsoleSuggestionsOpen(false), 180)}
+                  onChange={(e) => setIntentQuery(e.target.value)}
+                  placeholder="What do you want to do?"
+                  aria-label="Global intent bar"
+                  aria-busy={intentBusy}
+                  disabled={intentBusy}
+                />
+                <button className="btn btn-primary" type="submit" disabled={intentBusy || !intentQuery.trim()}>
+                  {intentBusy ? 'Running…' : 'Run intent'} <Send size={14} />
+                </button>
+              </form>
 
-            {(!compactConsole || consoleSuggestionsOpen) && (
-              <div className="chips">
-                {contextualSuggestions.map((s) => (
-                  <button key={s} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => void launchIntent(s)}>
-                    {s}
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
+              {bannerNotice && (
+                <div
+                  className={`alert-banner ${bannerNotice.kind}`}
+                  role="status"
+                  style={{
+                    marginTop: 10,
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    border: '1px solid var(--border)',
+                    background:
+                      bannerNotice.kind === 'danger'
+                        ? 'rgba(255, 92, 122, 0.14)'
+                        : bannerNotice.kind === 'gate'
+                          ? 'rgba(255, 182, 149, 0.12)'
+                          : 'rgba(61, 220, 151, 0.10)',
+                  }}
+                >
+                  {bannerNotice.message}
+                </div>
+              )}
+
+              {!compactConsole ? (
+                <div className="chips overview-suggestions" role="group" aria-label="Suggested workflows">
+                  {OVERVIEW_SUGGESTIONS
+                    .filter(({ writerOnly }) => !writerOnly || session.role !== 'viewer')
+                    .map(({ label, prompt }) => (
+                      <button key={prompt} type="button" title={prompt} disabled={intentBusy} onClick={() => void launchIntent(prompt)}>
+                        {label}
+                      </button>
+                    ))}
+                </div>
+              ) : consoleSuggestionsOpen && (
+                <div className="chips">
+                  {contextualSuggestions.map((prompt) => (
+                    <button key={prompt} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => void launchIntent(prompt)}>
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
 
           <Inspector
             lifecycle={lifecycle}
@@ -1490,142 +1503,69 @@ export function App() {
             )}
             {activeTab === 'overview' && (
               <>
-                <div className="page-head">
-                  <p className="eyebrow">Overview</p>
-                  <h1>Good day, {session.name.split(' ')[0]}</h1>
-                  <p>
-                    {session.workspace_name} · {session.role} · {overview?.period_label || 'Workspace metrics'}.
-                  </p>
+                <div className="overview-panel-header overview-metrics-header">
+                  <h2>Workspace snapshot</h2>
+                  {overview && <span>{overview.period_label}</span>}
                 </div>
-
                 <div className="metrics overview-metrics">
                   <div className="metric metric-primary-kpi">
-                    <span>Total transactions</span>
+                    <span className="overview-metric-label"><Wallet size={15} aria-hidden="true" />Total transactions</span>
                     <b>{overview ? overview.total_transactions.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                   <div className="metric metric-rose">
-                    <span>Failed transactions</span>
+                    <span className="overview-metric-label"><Activity size={15} aria-hidden="true" />Failed transactions</span>
                     <b>{overview ? overview.failed_transactions.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                   <div className={`metric ${overview && overview.failed_without_tickets > 0 ? 'metric-amber' : 'metric-mint'}`}>
-                    <span>Failed without tickets</span>
+                    <span className="overview-metric-label"><FileBarChart size={15} aria-hidden="true" />Failed without tickets</span>
                     <b>{overview ? overview.failed_without_tickets.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                   <div className="metric metric-iris">
-                    <span>Open support tickets</span>
+                    <span className="overview-metric-label"><LifeBuoy size={15} aria-hidden="true" />Open support tickets</span>
                     <b>{overview ? overview.open_tickets.toLocaleString('en-IN') : <span className="skeleton-value" aria-label="Loading" />}</b>
                   </div>
                 </div>
 
-                {overview && overview.total_transactions > 0 && (
-                  <section className="overview-health" aria-label="Payment status distribution">
-                    <div className="overview-health-head">
-                      <span className="eyebrow">Payment status distribution</span>
-                      <strong>{overview.succeeded_rate_pct}% settlement rate</strong>
-                    </div>
-                    <div className="health-bar" role="img" aria-label={`${overview.succeeded_transactions} succeeded, ${overview.failed_transactions} failed, ${pendingCount} pending`}>
-                      <span
-                        className="seg-mint"
-                        style={{ width: `${(overview.succeeded_transactions / distTotal) * 100}%` }}
-                      />
-                      <span
-                        className="seg-fail"
-                        style={{ width: `${(overview.failed_transactions / distTotal) * 100}%` }}
-                      />
-                      {pendingCount > 0 && (
-                        <span
-                          className="seg-pending"
-                          style={{ width: `${(pendingCount / distTotal) * 100}%` }}
-                        />
-                      )}
-                    </div>
-                    <div className="health-legend">
-                      <span><i className="dot tone-mint" /> Succeeded: {overview.succeeded_transactions.toLocaleString('en-IN')}</span>
-                      <span><i className="dot tone-rose" /> Failed: {overview.failed_transactions.toLocaleString('en-IN')}</span>
-                      {pendingCount > 0 && (
-                        <span><i className="dot tone-amber" /> Pending: {pendingCount.toLocaleString('en-IN')}</span>
-                      )}
+                <div className="overview-board">
+                  <OverviewPaymentMix overview={overview} />
+                  <section className="overview-activity" aria-labelledby="overview-activity-title">
+                    <header className="overview-panel-header">
+                      <h2 id="overview-activity-title">Recent workflows</h2>
+                      <button className="quiet" type="button" onClick={() => navigateFromUser('/app/history')}>
+                        View Activity
+                      </button>
+                    </header>
+                    <div className="table">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th scope="col">Objective</th>
+                            <th scope="col">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {runList.length === 0 && (
+                            <tr>
+                              <td colSpan={2} className="empty">
+                                {activityLoading ? 'Loading recent workflows…' : 'No workflows recorded yet. Submit an objective in the intent console above.'}
+                              </td>
+                            </tr>
+                          )}
+                          {runList.slice(0, 5).map((r) => (
+                            <tr key={r.id}>
+                              <td>
+                                <b>{objectiveTitle(r.intent.objective)}</b>
+                                <div className="muted">“{r.intent.raw_text}”</div>
+                              </td>
+                              <td>
+                                <span className={`pill ${runTone(r.status)}`}>{runLabel(r)}</span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </section>
-                )}
-
-                <div className="services overview-links compact-shortcuts">
-                  <article>
-                    <button type="button" onClick={() => void launchIntent('Show failed payments.')}>
-                      <Wallet size={16} />
-                      <h3>Investigate failed payments</h3>
-                      <p>Inspect failed transactions across the workspace.</p>
-                    </button>
-                  </article>
-                  <article>
-                    <button type="button" onClick={() => void launchIntent('Show open support tickets.')}>
-                      <LifeBuoy size={16} />
-                      <h3>Review open support tickets</h3>
-                      <p>Open Support filtered to active cases.</p>
-                    </button>
-                  </article>
-                  <article>
-                    <button type="button" onClick={() => void launchIntent("Prepare a report using last month's data.")}>
-                      <FileBarChart size={16} />
-                      <h3>Prepare monthly report</h3>
-                      <p>Aggregate last month and export CSV.</p>
-                    </button>
-                  </article>
-                  {session.role !== 'viewer' ? (
-                    <article>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void launchIntent(
-                            'Create support tickets for failed payments without tickets in the last 7 days.',
-                          )
-                        }
-                      >
-                        <Package size={16} />
-                        <h3>Triage unresolved failures</h3>
-                        <p>Review last 7 days needing tickets.</p>
-                      </button>
-                    </article>
-                  ) : (
-                    <article>
-                      <button type="button" onClick={() => void launchIntent('Compare three laptops under ₹80,000.')}>
-                        <Package size={16} />
-                        <h3>Compare catalogue products</h3>
-                        <p>Run budget comparison side by side.</p>
-                      </button>
-                    </article>
-                  )}
-                </div>
-
-                <div className="table" style={{ marginTop: 18 }}>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Recent verified workflows</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {runList.length === 0 && (
-                        <tr>
-                          <td colSpan={2} className="empty">
-                            {activityLoading ? 'Loading recent workflows…' : 'No workflows recorded yet. Submit an objective in the intent console above.'}
-                          </td>
-                        </tr>
-                      )}
-                      {runList.slice(0, 5).map((r) => (
-                        <tr key={r.id}>
-                          <td>
-                            <b>{objectiveTitle(r.intent.objective)}</b>
-                            <div className="muted">“{r.intent.raw_text}”</div>
-                          </td>
-                          <td>
-                            <span className={`pill ${runTone(r.status)}`}>{runLabel(r)}</span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
                 </div>
               </>
             )}

@@ -29,7 +29,6 @@ export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
   const [show, setShow] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [transitioningOut, setTransitioningOut] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const prefersReduced =
@@ -71,24 +70,13 @@ export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
     };
   }, []);
 
-  function completeAuthTransition() {
-    if (prefersReduced) {
-      onAuthenticated();
-      return;
-    }
-    setTransitioningOut(true);
-    window.setTimeout(() => {
-      onAuthenticated();
-    }, 180);
-  }
-
   async function handleDevSignIn(user: DemoUser) {
     setSigningInId(user.id);
     setError(null);
     try {
       const res = await api.devLogin(user.id, user.workspace_id);
       saveStoredSession({ access_token: res.access_token, auth_mode: 'dev' });
-      completeAuthTransition();
+      onAuthenticated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
@@ -111,7 +99,7 @@ export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
     setError(null);
     try {
       await signInWithSupabasePassword(trimmed, password);
-      completeAuthTransition();
+      onAuthenticated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your credentials.');
     } finally {
@@ -120,14 +108,14 @@ export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
   }
 
   return (
-    <div ref={rootRef} className={`login ${transitioningOut ? 'is-exiting' : ''}`}>
+    <div ref={rootRef} className="login">
       <div className="login-visual">
         <div className="login-reveal">
           <Logo onClick={onNavigateHome} />
         </div>
         <div className="login-reveal" style={{ marginTop: 12 }}>
           <Suspense fallback={<div className="sculpture-stage compact" aria-hidden="true" />}>
-            <OrbitalSculpture compact converge={submitting || Boolean(signingInId) || transitioningOut} />
+            <OrbitalSculpture compact converge={submitting || Boolean(signingInId)} />
           </Suspense>
         </div>
         <p className="eyebrow login-reveal">Organization access</p>
@@ -201,7 +189,7 @@ export function AuthGate({ onAuthenticated, onNavigateHome }: AuthGateProps) {
             <button
               className="btn btn-primary"
               type="submit"
-              disabled={submitting || transitioningOut}
+              disabled={submitting}
               aria-busy={submitting}
             >
               {submitting ? (

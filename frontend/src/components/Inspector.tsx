@@ -13,6 +13,7 @@ import type { IntentContext, MonthlyReport, RunEvent, RunRecord, StructuredInten
 
 export type RunLifecycle =
   | 'idle'
+  | 'interpreting'
   | 'planning'
   | 'clarification'
   | 'awaiting_approval'
@@ -83,17 +84,16 @@ function nodeStateForStep(
   if (run?.status === 'blocked') {
     return { state: 'blocked', label: 'Blocked', event: last };
   }
-  if (run?.status === 'failed') {
-    return { state: 'failed', label: 'Failed', event: last };
+  if (last?.status === 'dispatched_to_client') {
+    return lifecycle === 'executing'
+      ? { state: 'running', label: 'Verifying destination', event: last }
+      : { state: 'planned', label: 'UI unverified', event: last };
   }
   if (run?.status === 'planned' && requiresApproval) {
     return { state: 'awaiting_approval', label: 'Awaiting approval', event: last };
   }
-  if (run?.status === 'completed') {
-    return { state: 'completed', label: 'Completed', event: last };
-  }
-  if (run?.status === 'running' || lifecycle === 'executing') {
-    return { state: 'running', label: 'Running', event: last };
+  if (run?.status === 'failed') {
+    return { state: 'planned', label: 'Not verified', event: last };
   }
   return { state: 'planned', label: 'Planned', event: last };
 }
@@ -133,19 +133,22 @@ export function Inspector({
     setShowAllTargets(false);
   }, [run?.id]);
 
-  if (!run && !clarification && lifecycle !== 'planning' && lifecycle !== 'executing' && lifecycle !== 'not_found' && lifecycle !== 'blocked') {
+  const inProgress = lifecycle === 'interpreting' || lifecycle === 'planning' || lifecycle === 'executing';
+  if (!run && !clarification && !inProgress && lifecycle !== 'not_found' && lifecycle !== 'blocked') {
     return null;
   }
 
-  if (!clarification && (lifecycle === 'planning' || lifecycle === 'executing')) {
-    const checkingDestination = run?.status === 'completed';
-    const message = lifecycle === 'planning'
+  if (!clarification && inProgress && !(open && run?.status === 'completed')) {
+    const message = lifecycle === 'interpreting'
       ? 'Interpreting objective'
-      : checkingDestination
-        ? 'Verifying workspace destination'
-        : 'Waiting for workflow results';
+      : lifecycle === 'planning'
+        ? 'Planning workflow'
+        : run?.status === 'completed'
+          ? 'Verifying workspace destination'
+          : 'Executing approved workflow';
     return (
-      <section className="inspector collapsed" role="status">
+      <section className="inspector inspector-in-progress collapsed" role="status">
+        <i className="workflow-progress-line" aria-hidden="true" />
         <div className="inspector-head">
           <div className="receipt-lead">
             <span className="eyebrow">Workflow</span>
@@ -156,9 +159,10 @@ export function Inspector({
     );
   }
 
+  const checkingDestination = lifecycle === 'executing' && run?.status === 'completed';
   const destinationFailed = lifecycle === 'failed' && run?.status === 'completed';
-  const tone = destinationFailed ? 'rose' : run ? runTone(run.status) : lifecycle === 'blocked' ? 'rose' : 'amber';
-  const label = destinationFailed ? 'UI unverified' : run ? runLabel(run) : lifecycle === 'blocked' ? 'Unsupported' : 'Clarification required';
+  const tone = checkingDestination ? 'iris' : destinationFailed ? 'rose' : run ? runTone(run.status) : lifecycle === 'blocked' ? 'rose' : 'amber';
+  const label = checkingDestination ? 'Verifying destination' : destinationFailed ? 'UI unverified' : run ? runLabel(run) : lifecycle === 'blocked' ? 'Unsupported' : 'Clarification required';
   const title = run
     ? objectiveTitle(run.intent.objective)
     : interpreted?.objective === 'unsupported'
@@ -199,6 +203,9 @@ export function Inspector({
   if (clarification) {
     receiptHeadline = 'Clarification required';
     receiptDetail = clarification.question;
+  } else if (checkingDestination) {
+    receiptHeadline = 'Verifying workspace destination';
+    receiptDetail = '';
   } else if (destinationFailed) {
     receiptHeadline = 'Workspace verification incomplete';
     receiptDetail = 'Review the verified server actions and the destination status.';
@@ -259,7 +266,7 @@ export function Inspector({
 
   // Context-aware, permission-checked next actions (never auto-executed, never shown to viewers for writes)
   const nextActions: { label: string; prompt: string }[] = [];
-  if (run?.status === 'completed' && !clarification && !destinationFailed) {
+  if (run?.status === 'completed' && !clarification && !destinationFailed && !checkingDestination) {
     if (run.intent.objective === 'investigate_payment' && txResult) {
       if (relatedTicket) {
         nextActions.push({
@@ -330,7 +337,7 @@ export function Inspector({
       aria-live="polite"
     >
       {/* Level 1: Compact Outcome Receipt */}
-      <div className="inspector-head">
+      <div className="inspector-head workflow-receipt">
         <div className="receipt-lead">
           <span className="eyebrow">Workflow</span>
           <strong>{receiptHeadline}</strong>
@@ -359,7 +366,7 @@ export function Inspector({
               onClick={onDismiss}
               type="button"
               aria-label="Dismiss workflow"
-              title="Dismiss"
+              data-tooltip="Dismiss workflow"
             >
               <X size={14} />
             </button>
@@ -588,7 +595,7 @@ export function Inspector({
                   <div key={`${s.name}-${i}`} className="flow-item workflow-step-row" role="listitem">
                     {(i > 0 || contextSkipped.length > 0) && (
                       <i
-                        className={`flow-link ${visualCls === 'done' || visualCls === 'active' ? 'live' : ''}`}
+                        className={`flow-link ${visualCls === 'active' ? 'live flow-active' : visualCls === 'done' ? 'live' : ''}`}
                         aria-hidden="true"
                       />
                     )}

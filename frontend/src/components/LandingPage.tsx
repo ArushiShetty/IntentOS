@@ -16,42 +16,6 @@ const OrbitalSculpture = lazy(() =>
   import('../sculpture/OrbitalSculpture').then((m) => ({ default: m.OrbitalSculpture })),
 );
 
-interface HeroPreviewItem {
-  id: string;
-  label: string;
-  objective: string;
-  destination: string;
-  stepsSummary: string;
-  pathCount: string;
-}
-
-const HERO_PREVIEWS: HeroPreviewItem[] = [
-  {
-    id: 'payment',
-    label: 'Investigate payment',
-    objective: 'Why did PAY-SYN-1001 fail?',
-    destination: '/app/transactions',
-    stepsSummary: 'Fetch record → Check linked ticket → Focus detail',
-    pathCount: '4 verified steps',
-  },
-  {
-    id: 'products',
-    label: 'Compare laptops',
-    objective: 'Compare three laptops under ₹80,000.',
-    destination: '/app/products',
-    stepsSummary: 'Apply budget filter → Select 3 → Open matrix',
-    pathCount: '5 verified steps',
-  },
-  {
-    id: 'reports',
-    label: 'Monthly report',
-    objective: "Give October's reports",
-    destination: '/app/reports',
-    stepsSummary: 'Aggregate UTC month → Bind CSV → Focus report',
-    pathCount: '5 verified steps',
-  },
-];
-
 interface LandingPageProps {
   isSignedIn: boolean;
   onNavigate: (path: string) => void;
@@ -60,7 +24,6 @@ interface LandingPageProps {
 export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
   const [stuck, setStuck] = useState(false);
   const [converge, setConverge] = useState(false);
-  const [previewIdx, setPreviewIdx] = useState(0);
   const [ctaActive, setCtaActive] = useState(false);
 
   const landingRef = useRef<HTMLDivElement>(null);
@@ -327,15 +290,6 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     }
   };
 
-  const handlePreviewPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (prefersReduced || e.pointerType !== 'mouse') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(1)}px`);
-    e.currentTarget.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(1)}px`);
-  };
-
-  const activePreview = HERO_PREVIEWS[previewIdx] || HERO_PREVIEWS[0];
-
   const go = (id: string) => {
     const target = document.getElementById(id);
     if (!target) return;
@@ -355,13 +309,9 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     }
   };
 
-  const enter = () => {
-    setConverge(true);
-    const delay = prefersReduced ? 0 : 320;
-    window.setTimeout(() => {
-      onNavigate(isSignedIn ? '/app/overview' : '/login');
-    }, delay);
-  };
+  const entryPath = isSignedIn ? '/app/overview' : '/login';
+  const entryLabel = 'Enter the Intent Studio';
+  const enter = () => onNavigate(entryPath);
 
   return (
     <div ref={landingRef} className="landing">
@@ -381,20 +331,16 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           <button type="button" onClick={() => go('capabilities')}>
             Services &amp; Trust
           </button>
-          <button type="button" onClick={() => onNavigate(isSignedIn ? '/app/overview' : '/login')}>
-            {isSignedIn ? 'Workspace' : 'Sign in'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onMouseEnter={() => setConverge(true)}
-            onMouseLeave={() => setConverge(false)}
-            onFocus={() => setConverge(true)}
-            onBlur={() => setConverge(false)}
-            onClick={enter}
-          >
-            Enter IntentOS
-          </button>
+          <div className="landing-entry-actions">
+            {!isSignedIn && (
+              <button type="button" onClick={enter}>
+                Sign in
+              </button>
+            )}
+            <button type="button" className="btn btn-primary" onClick={enter}>
+              {entryLabel}
+            </button>
+          </div>
         </nav>
         <span ref={navProgressRef} className="landing-nav-progress" aria-hidden="true" />
       </header>
@@ -428,43 +374,11 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
               onBlur={resetMagnetic}
               onClick={enter}
             >
-              {isSignedIn ? 'Open Workspace' : 'Enter IntentOS'} <ArrowRight size={16} aria-hidden="true" />
+              {entryLabel} <ArrowRight size={16} aria-hidden="true" />
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => go('how')}>
               See how it works
             </button>
-          </div>
-
-          <div
-            className="hero-preview spotlight-surface hero-stagger"
-            onPointerMove={handlePreviewPointerMove}
-            data-testid="hero-intent-preview"
-          >
-            <div className="hero-preview-tabs" role="tablist" aria-label="Sample intent transformations">
-              {HERO_PREVIEWS.map((item, idx) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={previewIdx === idx}
-                  className={previewIdx === idx ? 'is-active' : undefined}
-                  onClick={() => setPreviewIdx(idx)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <div className="hero-preview-body" role="tabpanel">
-              <div className="hero-preview-prompt">
-                <span className="eyebrow">Objective</span>
-                <code>“{activePreview.objective}”</code>
-              </div>
-              <div className="hero-preview-route">
-                <span className="mono route-dest">{activePreview.destination}</span>
-                <span className="muted">{activePreview.stepsSummary}</span>
-                <span className="mono route-cost">{activePreview.pathCount}</span>
-              </div>
-            </div>
           </div>
         </div>
 
@@ -516,9 +430,9 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => onNavigate(isSignedIn ? '/app/overview' : '/login')}
+                onClick={enter}
               >
-                {isSignedIn ? 'Open Workspace' : 'Enter IntentOS'} <ArrowRight size={16} aria-hidden="true" />
+                {entryLabel} <ArrowRight size={16} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -574,8 +488,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         </nav>
         <nav aria-label="Footer workspace links">
           <p className="eyebrow">Workspace</p>
-          <a href="/login">Sign in</a>
-          <a href={isSignedIn ? '/app/overview' : '/login'}>Enter IntentOS</a>
+          <a href={entryPath}>{entryLabel}</a>
         </nav>
       </footer>
     </div>

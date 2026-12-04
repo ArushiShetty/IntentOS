@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Plus, X } from 'lucide-react';
 
 import type { Product, ProductFilters } from '../types';
 
@@ -29,6 +29,8 @@ export function ProductsView({
   onSelectedProductIdsChange,
 }: ProductsViewProps) {
   const [activeProductId, setActiveProductId] = useState<string | null>(null);
+  const detailDialogRef = useRef<HTMLDialogElement>(null);
+  const detailTriggerRef = useRef<HTMLButtonElement>(null);
 
   const filtered = useMemo(() => {
     const maxMinor = filters.maxPriceInr.trim() ? Number(filters.maxPriceInr) * 100 : null;
@@ -60,6 +62,18 @@ export function ProductsView({
     [products, activeProductId],
   );
 
+  const detailId = detailProduct?.id;
+  useEffect(() => {
+    const dialog = detailDialogRef.current;
+    if (!detailId || !dialog) return;
+    const trigger = detailTriggerRef.current;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      trigger?.focus({ preventScroll: true });
+    };
+  }, [detailId]);
+
   const specKeys = useMemo(
     () => Array.from(new Set(comparedProducts.flatMap((p) => Object.keys(p.specs || {})))),
     [comparedProducts],
@@ -84,7 +98,7 @@ export function ProductsView({
         <p>Search, constrain, select up to 3 items, and compare specifications side by side.</p>
       </div>
 
-      <div className="toolbar">
+      <div className="toolbar product-toolbar">
         <input
           type="search"
           className="inline-search"
@@ -106,7 +120,7 @@ export function ProductsView({
         </select>
         <input
           type="number"
-          style={{ width: 150 }}
+          className="product-budget"
           placeholder="Max budget (₹)"
           value={filters.maxPriceInr}
           onChange={(e) => onFiltersChange({ ...filters, maxPriceInr: e.target.value })}
@@ -148,36 +162,51 @@ export function ProductsView({
           {filtered.map((p) => {
             const isSelected = selectedProductIds.includes(p.id);
             const availTone = p.availability === 'in_stock' ? 'mint' : p.availability === 'preorder' ? 'rose' : 'amber';
+            const availability = p.availability === 'in_stock' ? 'In stock' : p.availability === 'preorder' ? 'Preorder' : 'Limited stock';
+            const SelectionIcon = isSelected ? Check : Plus;
             return (
-              <button
+              <article
                 key={p.id}
-                type="button"
-                data-testid={`product-card-${p.sku}`}
-                className={`product-card ${isSelected ? 'selected' : ''}`}
-                onClick={() => toggleSelect(p.id)}
+                data-testid={'product-card-' + p.sku}
+                className={'product-card' + (isSelected ? ' selected' : '')}
               >
-                <span className="mono">{p.sku}</span>
+                <div className="product-card-meta">
+                  <span className="mono">{p.sku}</span>
+                  <span className={'product-stock tone-' + availTone}>
+                    <i aria-hidden="true" /> {availability} <strong>{p.stock_quantity}</strong>
+                  </span>
+                </div>
                 <h3>{p.name}</h3>
                 <p>{p.description}</p>
-                <b>
-                  {formatInr(p.monthly_price_minor, p.currency)}{' '}
-                  <small style={{ color: 'var(--muted)', fontWeight: 400 }}>
-                    {p.category === 'Laptop' ? 'unit' : '/ month'}
-                  </small>
-                </b>
-                <span className={`pill ${availTone}`}>
-                  {p.availability.replace('_', ' ')} · {p.stock_quantity}
-                </span>
-                <span
-                  className="quiet"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setActiveProductId(p.id);
-                  }}
-                >
-                  Details
-                </span>
-              </button>
+                <div className="product-card-price">
+                  <b>{formatInr(p.monthly_price_minor, p.currency)}</b>
+                  <span>{p.category === 'Laptop' ? '/ unit' : '/ month'}</span>
+                </div>
+                <div className="product-card-actions">
+                  <button
+                    type="button"
+                    className="product-card-select"
+                    aria-label={'Select for comparison: ' + p.name}
+                    aria-pressed={isSelected}
+                    disabled={!isSelected && selectedProductIds.length >= 3}
+                    onClick={() => toggleSelect(p.id)}
+                  >
+                    <SelectionIcon size={14} aria-hidden="true" />
+                    {isSelected ? 'Selected' : 'Compare'}
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet product-card-details"
+                    aria-label={'Details: ' + p.name}
+                    onClick={(event) => {
+                      detailTriggerRef.current = event.currentTarget;
+                      setActiveProductId(p.id);
+                    }}
+                  >
+                    Details
+                  </button>
+                </div>
+              </article>
             );
           })}
         </div>
@@ -238,29 +267,39 @@ export function ProductsView({
       )}
 
       {detailProduct && (
-        <div className="drawer-backdrop" onClick={() => setActiveProductId(null)}>
-          <aside className="drawer" onClick={(e) => e.stopPropagation()} data-testid="product-detail-panel">
-            <div className="inspector-head">
-              <div>
-                <p className="eyebrow">{detailProduct.sku}</p>
-                <h2 style={{ margin: '6px 0 0', fontFamily: 'var(--heading)' }}>{detailProduct.name}</h2>
-              </div>
-              <button className="quiet" type="button" onClick={() => setActiveProductId(null)} aria-label="Close">
-                <X size={16} />
-              </button>
+        <dialog
+          ref={detailDialogRef}
+          className="drawer product-detail-dialog"
+          data-testid="product-detail-panel"
+          aria-labelledby="product-detail-title"
+          onClose={() => setActiveProductId(null)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              const bounds = event.currentTarget.getBoundingClientRect();
+              if (event.clientX < bounds.left) event.currentTarget.close();
+            }
+          }}
+        >
+          <div className="inspector-head">
+            <div>
+              <p className="eyebrow">{detailProduct.sku}</p>
+              <h2 id="product-detail-title" style={{ margin: '6px 0 0', fontFamily: 'var(--heading)' }}>{detailProduct.name}</h2>
             </div>
-            <p>{detailProduct.description}</p>
-            <h3>{formatInr(detailProduct.monthly_price_minor, detailProduct.currency)}</h3>
-            <p className="muted">
-              Category: {detailProduct.category} · Stock: {detailProduct.stock_quantity}
+            <button className="quiet" type="button" onClick={() => detailDialogRef.current?.close()} aria-label="Close">
+              <X size={16} />
+            </button>
+          </div>
+          <p>{detailProduct.description}</p>
+          <h3>{formatInr(detailProduct.monthly_price_minor, detailProduct.currency)}</h3>
+          <p className="muted">
+            Category: {detailProduct.category} · Stock: {detailProduct.stock_quantity}
+          </p>
+          {Object.entries(detailProduct.specs || {}).map(([k, v]) => (
+            <p key={k}>
+              <b>{k}:</b> {String(v)}
             </p>
-            {Object.entries(detailProduct.specs || {}).map(([k, v]) => (
-              <p key={k}>
-                <b>{k}:</b> {String(v)}
-              </p>
-            ))}
-          </aside>
-        </div>
+          ))}
+        </dialog>
       )}
     </>
   );

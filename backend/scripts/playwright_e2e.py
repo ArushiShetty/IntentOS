@@ -111,11 +111,12 @@ def main() -> int:
             page.wait_for_timeout(1600)
             page.screenshot(path=str(SHOT_DIR / '01_landing.png'))
 
-            # Verify Hero Intent Preview interactive tabs + scroll progress hairline + Lenis active on desktop landing
-            hero_preview = page.locator('[data-testid="hero-intent-preview"]')
-            hero_preview.wait_for(state='visible', timeout=10000)
-            hero_preview.locator('button[role="tab"]:has-text("Monthly report")').click()
-            assert "Give October's reports" in hero_preview.inner_text()
+            # Public entry has one action per placement and no sample execution card.
+            assert page.get_by_test_id('hero-intent-preview').count() == 0
+            assert page.locator('header.landing-nav').get_by_role('button', name='Sign in', exact=True).count() == 1
+            assert page.locator('header.landing-nav .btn-primary').inner_text() == 'Enter the Intent Studio'
+            assert page.locator('section.hero').get_by_role('button', name='Enter the Intent Studio', exact=True).count() == 1
+            assert page.get_by_test_id('site-footer').get_by_role('link', name='Enter the Intent Studio', exact=True).count() == 1
             assert page.locator('.landing-nav-progress').count() == 1
             has_lenis = page.evaluate('() => document.documentElement.classList.contains("lenis")')
             assert has_lenis, 'Expected Lenis smooth scroll class active on desktop landing route'
@@ -144,7 +145,8 @@ def main() -> int:
             page.screenshot(path=str(SHOT_DIR / '14_landing_mobile.png'))
             page.set_viewport_size({'width': 1440, 'height': 900})
 
-            page.goto(f'{FE_URL}/login', wait_until='domcontentloaded')
+            page.locator('header.landing-nav').get_by_role('button', name='Sign in', exact=True).click()
+            page.wait_for_url(f'{FE_URL}/login', timeout=10000)
             page.locator('.login-card').wait_for(state='visible', timeout=15000)
             page.locator('.sculpture-stage canvas').wait_for(state='visible', timeout=15000)
             page.wait_for_timeout(1200)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Literal
 
@@ -77,6 +77,7 @@ class GeminiIntentExtraction(BaseModel):
         'investigate_payment',
         'filter_payments',
         'triage_failed_payments',
+        'open_linked_ticket',
         'list_tickets',
         'resolve_ticket',
         'monthly_report',
@@ -110,6 +111,7 @@ class StructuredIntent(BaseModel):
         'investigate_payment',
         'filter_payments',
         'triage_failed_payments',
+        'open_linked_ticket',
         'list_tickets',
         'resolve_ticket',
         'monthly_report',
@@ -176,6 +178,7 @@ def _cached_gemini_call(
         'Objectives:\n'
         '- investigate_payment (transactions): inspect why a specific payment failed\n'
         '- filter_payments (transactions): list/show payments by status or date range\n'
+        '- open_linked_ticket (tickets): inspect/open existing support ticket linked to a payment (read-only)\n'
         '- triage_failed_payments (tickets): create support tickets for failed payments without tickets\n'
         '- list_tickets (tickets): show open/unresolved or all support tickets\n'
         '- monthly_report (reports): prepare or export a report (use_previous_calendar_month=true for "last month")\n'
@@ -344,28 +347,114 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['resolved_ticket'],
         }
 
-    if lower in ('show unresolved support tickets', 'show open support tickets', 'show support tickets') or (
+    if lower in (
+        'show unresolved support tickets',
+        'show open support tickets',
+        'show support tickets',
+        'list open support tickets',
+        'show unresolved tickets',
+        'show open tickets',
+        'list support tickets',
+        'show resolved support tickets',
+    ) or (
         'ticket' in lower and ('gateway timeout' in lower or 'insufficient funds' in lower or 'expired card' in lower)
+    ) or (
+        re.search(r'\b(?:show|list|view|find)\b.*\b(?:unresolved|open|resolved|all)\s+(?:support\s+)?tickets?\b', lower)
+        and not ref_match
+        and 'this payment' not in lower
+        and 'this transaction' not in lower
     ):
         search_term = (
             'gateway_timeout'
             if 'gateway timeout' in lower
             else ('insufficient_funds' if 'insufficient funds' in lower else ('expired_card' if 'expired card' in lower else None))
         )
+        tk_status = (
+            'resolved'
+            if 'resolved' in lower and 'unresolved' not in lower
+            else ('open' if ('unresolved' in lower or 'open' in lower) else 'all')
+        )
         return {
             'objective': 'list_tickets',
             'target_service': 'tickets',
             'target_entities': ['tickets'],
             'filters': {
-                'status': 'open' if ('unresolved' in lower or 'open' in lower) else 'all',
+                'status': tk_status,
                 **({'search': search_term} if search_term else {}),
             },
             'write_intent': False,
             'required_outputs': ['tickets_list'],
         }
 
-    has_ticket_verb = any(v in lower for v in ('create', 'open', 'prepare', 'make', 'file'))
-    if ref_match and has_ticket_verb and 'ticket' in lower:
+    if (
+        ('payment' in lower or 'transaction' in lower)
+        and ('this ticket' in lower or 'selected ticket' in lower)
+        and ('associated' in lower or 'linked' in lower or 'for ' in lower or 'from ' in lower)
+    ):
+        return {
+            'objective': 'investigate_payment',
+            'target_service': 'transactions',
+            'target_entities': ['transaction', 'ticket'],
+            'from_ticket_id': context.selected_ticket_id,
+            'filters': {},
+            'write_intent': False,
+            'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
+        }
+
+    is_explicit_create_ticket = (
+        ('ticket' in lower or 'support case' in lower)
+        and (
+            any(v in lower for v in ('create', 'make', 'file', 'prepare', 'raise'))
+            or bool(re.search(r'\bopen\s+(?:a|new|support)\s+tickets?\b', lower))
+        )
+    )
+    is_linked_ticket_lookup = (
+        ('ticket' in lower or 'support case' in lower)
+        and not is_explicit_create_ticket
+        and 'does this payment have' not in lower
+        and 'have a support ticket' not in lower
+        and (
+            'linked' in lower
+            or 'associated' in lower
+            or (
+                bool(ref_match)
+                and any(w in lower for w in ('show', 'open', 'view', 'take me', 'find'))
+            )
+            or (
+                ('this payment' in lower or 'this transaction' in lower)
+                and any(w in lower for w in ('show', 'open', 'view', 'take me'))
+            )
+        )
+    )
+    if is_linked_ticket_lookup:
+        return {
+            'objective': 'open_linked_ticket',
+            'target_service': 'tickets',
+            'target_entities': ['transaction', 'ticket'],
+            'transaction_id': None if ref_match else context.transaction_id,
+            'transaction_reference': ref_match.group(1).upper() if ref_match else context.transaction_reference,
+            'filters': {'lookup_only': True},
+            'write_intent': False,
+            'required_outputs': ['related_ticket'],
+        }
+
+    if (
+        ('does this payment have' in lower or 'have a support ticket' in lower)
+        and ('this payment' in lower or 'this transaction' in lower or bool(ref_match))
+    ):
+        return {
+            'objective': 'investigate_payment',
+            'target_service': 'transactions',
+            'target_entities': ['transaction', 'ticket'],
+            'transaction_id': None if ref_match else context.transaction_id,
+            'transaction_reference': ref_match.group(1).upper() if ref_match else context.transaction_reference,
+            'filters': {},
+            'write_intent': False,
+            'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
+        }
+
+    has_ticket_verb = is_explicit_create_ticket
+    if ref_match and has_ticket_verb and ('ticket' in lower or 'support case' in lower):
         ref_code = ref_match.group(1).upper()
         return {
             'objective': 'triage_failed_payments',
@@ -417,7 +506,7 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['failed_payments', 'created_tickets'],
         }
 
-    if has_ticket_verb and 'ticket' in lower and ('failed' in lower or 'without' in lower or 'eligible' in lower):
+    if has_ticket_verb and ('ticket' in lower or 'support case' in lower) and ('failed' in lower or 'without' in lower or 'eligible' in lower):
         days = _parse_days_match(days_match.group(1)) if days_match else 7
         min_minor = int(min_amt_match.group(1).replace(',', '')) * 100 if min_amt_match else None
         return {
@@ -518,7 +607,11 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
                 cand_m = merchant_match.group(1).strip()
                 if not re.match(r'^(\d+\s*days?|the\s+\d+)', cand_m):
                     extra_filters['search'] = cand_m
-        if 'last month' in lower:
+        if 'yesterday' in lower:
+            today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            yest_start = today_start - timedelta(days=1)
+            extra_filters.update({'date_from': yest_start.isoformat(), 'date_to': today_start.isoformat(), 'period_label': 'Yesterday'})
+        elif 'last month' in lower:
             s_iso, e_iso, label = previous_calendar_month_bounds()
             extra_filters.update({'date_from': s_iso, 'date_to': e_iso, 'period_label': label})
         return {
@@ -531,26 +624,17 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
             'required_outputs': ['filtered_transactions'],
         }
 
-    if ('ticket' in lower and ('this payment' in lower or ref_match)) and not has_ticket_verb:
+    if ref_match and (
+        any(w in lower for w in ('why', 'fail', 'investigate', 'inspect', 'what happened', 'wrong', 'find', 'show', 'open', 'check'))
+        or lower == ref_match.group(1).lower()
+    ):
         return {
             'objective': 'investigate_payment',
             'target_service': 'transactions',
             'target_entities': ['transaction', 'ticket'],
-            'transaction_id': None if ref_match else context.transaction_id,
-            'transaction_reference': ref_match.group(1).upper() if ref_match else context.transaction_reference,
-            'filters': {},
-            'write_intent': False,
-            'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
-        }
-
-    if ref_match and any(w in lower for w in ('why', 'fail', 'investigate', 'inspect', 'what happened')):
-        return {
-            'objective': 'investigate_payment',
-            'target_service': 'transactions',
-            'target_entities': ['transaction', 'ticket'],
-            'transaction_id': context.transaction_id,
+            'transaction_id': None,
             'transaction_reference': ref_match.group(1).upper(),
-            'filters': {'status': 'failed'},
+            'filters': {'status': 'failed'} if ('why' in lower or 'fail' in lower or 'wrong' in lower) else {},
             'write_intent': False,
             'required_outputs': ['failure_code', 'failure_detail', 'ticket_status'],
         }
@@ -752,30 +836,51 @@ def interpret_intent(
     # --- Entity & date normalization (scoped strictly to target service) ---
     obj = candidate['objective']
 
-    if obj == 'investigate_payment':
+    if obj in ('investigate_payment', 'open_linked_ticket'):
+        from_tk_id = candidate.pop('from_ticket_id', None)
         explicit_ref_match = _REF_PATTERN.search(cleaned)
         explicit_ref = explicit_ref_match.group(1).upper() if explicit_ref_match else None
-        if explicit_ref:
+        tx_row = None
+        if from_tk_id or ('this ticket' in cleaned.lower() or 'selected ticket' in cleaned.lower()):
+            tk_id = from_tk_id or context.selected_ticket_id
+            if not tk_id:
+                candidate['clarification_needed'] = True
+                candidate['clarification_type'] = 'general'
+                candidate['clarification_question'] = 'Which support ticket should I inspect? Select a ticket in Support first.'
+                candidate['transaction_id'] = None
+                candidate['transaction_reference'] = None
+                tx_id = None
+                tx_ref = None
+            else:
+                tk_row = repo.get_ticket(workspace_id, tk_id)
+                if tk_row:
+                    tx_row = repo.get_transaction(workspace_id, tk_row['transaction_id'])
+                tx_id = tx_row['id'] if tx_row else None
+                tx_ref = tx_row['reference'] if tx_row else None
+        elif explicit_ref:
             tx_id = None
             tx_ref = explicit_ref
         else:
             tx_id = candidate.get('transaction_id') or context.transaction_id
             tx_ref = candidate.get('transaction_reference') or context.transaction_reference
-        tx_row = None
-        if tx_id:
-            tx_row = repo.get_transaction(workspace_id, tx_id)
-        elif tx_ref:
-            tx_row = repo.get_transaction_by_reference(workspace_id, tx_ref)
+        if tx_row is None:
+            if tx_id:
+                tx_row = repo.get_transaction(workspace_id, tx_id)
+            elif tx_ref:
+                tx_row = repo.get_transaction_by_reference(workspace_id, tx_ref)
 
         if tx_row is None:
             candidate['clarification_needed'] = True
-            candidate['clarification_type'] = 'transaction'
-            candidate['clarification_question'] = (
-                'That payment reference was not found in your authorized workspace. '
-                'Select a payment in Transactions or include a valid reference (e.g. PAY-SYN-1001).'
-                if (tx_id or tx_ref)
-                else 'Which payment should I inspect? Select one in Transactions or include a reference like PAY-SYN-1001.'
-            )
+            if not candidate.get('clarification_question'):
+                candidate['clarification_type'] = 'transaction'
+                candidate['clarification_question'] = (
+                    'That payment reference was not found in your authorized workspace. '
+                    'Select a payment in Payments or include a valid reference (e.g. PAY-SYN-1001).'
+                    if (tx_id or tx_ref)
+                    else 'Which payment should I inspect? Select one in Payments or include a reference like PAY-SYN-1001.'
+                )
+            else:
+                candidate['clarification_type'] = candidate.get('clarification_type') or 'general'
             candidate['transaction_id'] = None
             candidate['transaction_reference'] = None
         else:
@@ -883,6 +988,7 @@ def interpret_intent(
             candidate['clarification_question'] = None
 
     candidate.pop('product_names', None)
+    candidate.pop('from_ticket_id', None)
     candidate['raw_text'] = cleaned
     candidate['parser_source'] = parser_source
     candidate['model_id'] = model_id if parser_source == 'gemini' else None

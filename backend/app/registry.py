@@ -331,7 +331,7 @@ SERVICE_REGISTRY: dict[str, ServiceDefinition] = {
         service_id='tickets',
         display_name='Support',
         route_view='tickets',
-        supported_objectives=('list_tickets', 'triage_failed_payments', 'resolve_ticket'),
+        supported_objectives=('list_tickets', 'open_linked_ticket', 'triage_failed_payments', 'resolve_ticket'),
         action_names=(
             'navigate_to_tickets',
             'fetch_tickets',
@@ -450,6 +450,40 @@ def build_workflow_plan(
             if context.current_view == 'transaction_detail':
                 initial_facts.update({'tx_data_loaded', 'ticket_data_loaded', 'tx_detail_open'})
         goal_facts = frozenset({'tx_detail_open'})
+
+    elif intent.objective == 'open_linked_ticket':
+        assert intent.transaction_id is not None
+        tx_row = repo.get_transaction(workspace_id, intent.transaction_id)
+        if tx_row is None:
+            return {
+                'status': 'no_path',
+                'reason': 'Target payment does not exist in this workspace.',
+                'initial_facts': [],
+                'goal_facts': ['ticket_data_loaded', 'tickets_loaded', 'support_open', 'tickets_highlighted'],
+                'steps': [],
+                'total_cost': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [],
+                'proposed_targets': [],
+            }
+        target_tx_ids = [tx_row['id']]
+        tk_row = repo.get_ticket_by_transaction(workspace_id, tx_row['id'])
+        if tk_row is None:
+            return {
+                'status': 'no_op_satisfied',
+                'reason': f'No support ticket exists yet for {tx_row["reference"]} ({tx_row["customer_label"]}).',
+                'initial_facts': ['tx_data_loaded', 'ticket_data_loaded'],
+                'goal_facts': ['ticket_data_loaded', 'support_open', 'tickets_highlighted'],
+                'steps': [],
+                'total_cost': 0,
+                'explored_states': 0,
+                'requires_approval': False,
+                'target_transaction_ids': [tx_row['id']],
+                'proposed_targets': [],
+            }
+        if context.current_view == 'tickets':
+            initial_facts.update({'on_target_service', 'support_open'})
+        goal_facts = frozenset({'ticket_data_loaded', 'tickets_loaded', 'support_open', 'tickets_highlighted'})
 
     elif intent.objective == 'filter_payments':
         if context.current_view in ('transactions', 'transaction_detail'):

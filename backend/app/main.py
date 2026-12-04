@@ -452,6 +452,12 @@ def create_app(db_path: str | None = None) -> FastAPI:
             expires_at=expires_at,
         )
         if plan_payload['status'] == 'no_op_satisfied':
+            noop_tx = None
+            noop_ticket = None
+            if body.intent.objective in ('investigate_payment', 'open_linked_ticket') and plan_payload.get('target_transaction_ids'):
+                tx_id = plan_payload['target_transaction_ids'][0]
+                noop_tx = repo.get_transaction(actor.workspace_id, tx_id)
+                noop_ticket = repo.get_ticket_by_transaction(actor.workspace_id, tx_id) if noop_tx else None
             run = repo.finish_run(
                 actor.workspace_id,
                 run['id'],
@@ -463,6 +469,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
                     'verified_ticket_ids': [],
                     'message': plan_payload['reason'],
                     'excluded_summary': plan_payload.get('excluded_summary', {}),
+                    **({'transaction': noop_tx, 'related_ticket': noop_ticket} if noop_tx else {}),
                 },
             )
 
@@ -527,6 +534,22 @@ def create_app(db_path: str | None = None) -> FastAPI:
             idempotency_key=body.idempotency_key,
             simulate_transient_failure=body.simulate_transient_failure,
         )
+
+    @app.post('/runs/{run_id}/cancel')
+    def cancel_run(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
+        existing = repo.get_run(actor.workspace_id, run_id)
+        if not existing or (actor.role != 'admin' and existing['actor_id'] != actor.user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
+        if existing['status'] != 'planned':
+            return {'run': existing, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
+        cancelled = repo.finish_run(
+            actor.workspace_id,
+            run_id,
+            'cancelled',
+            {'objective': existing['intent'].get('objective'), 'message': 'Approval cancelled by user. No writes executed.'},
+        )
+        repo.add_run_event(run_id, 'cancel', 'cancelled', {'cancelled_by': actor.email or actor.user_id})
+        return {'run': cancelled, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 
     @app.post('/runs/{run_id}/execute')
     def run_execute(

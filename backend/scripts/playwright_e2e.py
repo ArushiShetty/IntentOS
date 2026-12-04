@@ -100,14 +100,21 @@ def main() -> int:
             browser = p.chromium.launch(headless=True)
             context = browser.new_context(viewport={'width': 1440, 'height': 900}, accept_downloads=True)
             page = context.new_page()
+            console_errors: list[str] = []
+            page.on('pageerror', lambda exc: console_errors.append(str(exc)))
+            page.on('console', lambda msg: console_errors.append(msg.text) if msg.type == 'error' else None)
 
-            # Landing & Login screenshots
-            page.goto(f'{FE_URL}/', wait_until='networkidle')
-            page.locator('section.hero').wait_for(state='visible', timeout=10000)
+            # Landing & Login screenshots (wait briefly for WebGL studio HDRI sculpture to settle)
+            page.goto(f'{FE_URL}/', wait_until='domcontentloaded')
+            page.locator('section.hero').wait_for(state='visible', timeout=15000)
+            page.locator('.sculpture-stage canvas').wait_for(state='visible', timeout=15000)
+            page.wait_for_timeout(1600)
             page.screenshot(path=str(SHOT_DIR / '01_landing.png'))
 
-            page.goto(f'{FE_URL}/login', wait_until='networkidle')
-            page.locator('.login-card').wait_for(state='visible', timeout=10000)
+            page.goto(f'{FE_URL}/login', wait_until='domcontentloaded')
+            page.locator('.login-card').wait_for(state='visible', timeout=15000)
+            page.locator('.sculpture-stage canvas').wait_for(state='visible', timeout=15000)
+            page.wait_for_timeout(1400)
             page.screenshot(path=str(SHOT_DIR / '02_login.png'))
 
             api_requests: list[str] = []
@@ -146,12 +153,24 @@ def main() -> int:
             assert 'pagination paused' in page.locator('.pager').inner_text()
             assert page.locator('.pager button:has-text("Next")').is_disabled()
             assert not any('/auth/me' in r or '/tickets' in r for r in api_requests), f'Unexpected requests in Test A: {api_requests}'
-            # Verify View workflow toggle shows detailed inspector body
+            # Verify View workflow toggle shows detailed inspector body + technical disclosure
             page.locator('.inspector button:has-text("View workflow")').click()
             page.locator('.inspector .inspector-body').wait_for(state='visible', timeout=5000)
+            page.locator('.inspector details.inspector-tech summary').click()
             page.screenshot(path=str(SHOT_DIR / '04_payments_sync.png'))
             page.locator('.inspector button:has-text("Hide details")').click()
             print(f'TEST_A_AND_O: PASS ({t_a}ms, requests={api_requests})')
+
+            # Test P (Linked ticket lookup + cancel approval): open linked ticket from PAY-SYN-1001 if present or check open_linked_ticket
+            if detail.locator('button:has-text("Open ticket in Support")').count() > 0:
+                detail.locator('button:has-text("Open ticket in Support")').click()
+                page.wait_for_url(f'{FE_URL}/app/tickets', timeout=15000)
+                page.locator('[data-testid="ticket-detail-panel"]').wait_for(state='visible', timeout=10000)
+                page.keyboard.press('Escape')
+                page.click('nav.nav-list button:has-text("Payments")')
+                page.wait_for_url(f'{FE_URL}/app/transactions', timeout=10000)
+                _submit_global_intent(page, 'Find why PAY-SYN-1001 failed.')
+                detail.wait_for(state='visible', timeout=10000)
 
             # Test B: From already-open PAY-SYN-1001, submit "Why did this fail?"
             _submit_global_intent(page, 'Why did this fail?')
@@ -202,15 +221,28 @@ def main() -> int:
             page.screenshot(path=str(SHOT_DIR / '06_reports.png'))
             print('TEST_E_AND_F: PASS (2026-11-01 to 2026-11-30 + CSV downloaded)')
 
-            # Test G: Cross-service ticket creation workflow (preview in Inspector -> approve -> Support)
+            # Test G: Cross-service ticket creation workflow (preview Cancel, then Approve -> Support + Activity check)
+            _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
+            gate = page.locator('[data-testid="approval-gate-panel"]')
+            gate.wait_for(state='visible', timeout=15000)
+            page.screenshot(path=str(SHOT_DIR / '07_approval_gate.png'))
+            gate.locator('button:has-text("Cancel")').click()
+            page.locator('.intent-console .alert-banner.info').wait_for(state='visible', timeout=10000)
+            assert 'cancelled' in page.locator('.intent-console .alert-banner.info').inner_text().lower()
+
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
             approve_btn = page.locator('[data-testid="approval-gate-panel"] button:has-text("Approve & Execute")')
             approve_btn.wait_for(state='visible', timeout=15000)
             approve_btn.click()
             page.wait_for_url(f'{FE_URL}/app/tickets', timeout=20000)
             page.locator('tr.highlighted-row').first.wait_for(state='visible', timeout=15000)
-            page.screenshot(path=str(SHOT_DIR / '07_support_and_inspector.png'))
-            print('TEST_G: PASS (approved write -> verified -> navigated to Support)')
+            page.locator('[data-testid="approval-gate-panel"]').wait_for(state='detached', timeout=10000)
+            page.wait_for_function(
+                "() => !document.querySelector('form.global-intent-form button[type=\"submit\"]')?.textContent?.includes('Running')",
+                timeout=10000,
+            )
+            page.screenshot(path=str(SHOT_DIR / '08_support_and_inspector.png'))
+            print('TEST_G: PASS (cancelled gate -> no writes, approved write -> verified -> navigated to Support)')
 
             # Test H: Repeat same write request -> no-op without approval
             _submit_global_intent(page, 'Create support tickets for failed payments without tickets from the last seven days.')
@@ -256,9 +288,30 @@ def main() -> int:
             page.locator('.event-timeline').first.wait_for(state='visible', timeout=10000)
             hist_text = page.locator('.event-timeline').first.inner_text().lower()
             assert 'server verified' in hist_text or 'ui confirmed' in hist_text, f'Unexpected history text: {hist_text}'
-            page.screenshot(path=str(SHOT_DIR / '08_activity.png'))
+            page.screenshot(path=str(SHOT_DIR / '09_activity.png'))
             page.locator('.drawer button[aria-label="Close"]').click()
             print('TEST_N: PASS (distinct audit layers in Activity)')
+
+            # Viewport & responsive overflow check across 1920, 1280, Tablet, Mobile + reduced-motion check
+            for vw, vh in ((1920, 1080), (1280, 720), (768, 1024), (390, 844)):
+                page.set_viewport_size({'width': vw, 'height': vh})
+                _submit_global_intent(page, 'Find why PAY-SYN-1001 failed.')
+                page.wait_for_url(f'{FE_URL}/app/transactions', timeout=15000)
+                page.locator('[data-testid="transaction-detail-panel"]').wait_for(state='visible', timeout=10000)
+                overflow = page.evaluate('() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 4')
+                assert not overflow, f'Horizontal page overflow detected at {vw}x{vh}'
+                if vw == 390:
+                    page.screenshot(path=str(SHOT_DIR / '10_mobile_payments.png'))
+                page.keyboard.press('Escape')
+            page.set_viewport_size({'width': 1440, 'height': 900})
+            page.emulate_media(reduced_motion='reduce')
+            page.goto(f'{FE_URL}/', wait_until='domcontentloaded')
+            page.locator('section.hero').wait_for(state='visible', timeout=10000)
+            page.emulate_media(reduced_motion='no-preference')
+            page.goto(f'{FE_URL}/app/overview', wait_until='domcontentloaded')
+            page.locator('aside.sidebar').wait_for(state='visible', timeout=15000)
+            assert len(console_errors) == 0, f'Browser runtime/console errors detected: {console_errors}'
+            print('TEST_VIEWPORT_RESPONSIVE_AND_REDUCED_MOTION: PASS')
 
             # Test I: Viewer write denial
             _logout_ui(page)

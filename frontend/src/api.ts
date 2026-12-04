@@ -100,10 +100,11 @@ export const api = {
     return request<{ workspace_id: string; items: Transaction[]; total_count?: number }>(`/transactions${suffix}`, token);
   },
 
-  listTickets: (token?: string, params?: { status?: string; search?: string; limit?: number }) => {
+  listTickets: (token?: string, params?: { status?: string; search?: string; limit?: number; offset?: number }) => {
     const qs = new URLSearchParams();
     if (params?.status && params.status !== 'all') qs.set('status', params.status);
     if (params?.search) qs.set('search', params.search);
+    if (params?.offset) qs.set('offset', String(params.offset));
     qs.set('limit', String(params?.limit ?? 50));
     return request<{ workspace_id: string; items: Ticket[] }>(`/tickets?${qs.toString()}`, token);
   },
@@ -187,6 +188,11 @@ export const api = {
     request<{ run: RunRecord; events: RunEvent[] }>(`/runs/${runId}/execute`, token, {
       method: 'POST',
       body: JSON.stringify({ simulate_transient_failure: simulateTransientFailure }),
+    }),
+
+  cancelRun: (runId: string) =>
+    request<{ run: RunRecord; events: RunEvent[] }>(`/runs/${runId}/cancel`, undefined, {
+      method: 'POST',
     }),
 
   listRuns: (token?: string, limit = 20) =>

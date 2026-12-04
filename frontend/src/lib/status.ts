@@ -29,6 +29,7 @@ export function objectiveTitle(objective: string): string {
     investigate_payment: 'Investigate payment',
     filter_payments: 'Filter payments',
     triage_failed_payments: 'Triage failed payments',
+    open_linked_ticket: 'Linked support ticket',
     list_tickets: 'Support tickets',
     resolve_ticket: 'Resolve support ticket',
     monthly_report: 'Monthly operations report',

@@ -211,12 +211,14 @@ class SupabaseRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        eff_limit = 200 if (search and search.strip()) else max(1, min(limit, 200))
+        eff_offset = 0 if (search and search.strip()) else max(0, offset)
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
             ('order', 'created_at.desc'),
-            ('limit', str(max(1, min(limit, 200)))),
-            ('offset', str(max(0, offset))),
+            ('limit', str(eff_limit)),
+            ('offset', str(eff_offset)),
         ]
         if status and status != 'all':
             params.append(('status', f'eq.{status}'))
@@ -229,8 +231,9 @@ class SupabaseRepository:
                 r for r in rows
                 if term in (r.get('transaction_reference') or '').lower()
                 or term in (r.get('summary') or '').lower()
+                or term in (r.get('customer_label') or '').lower()
                 or term in (r.get('failure_code') or '').lower()
-            ]
+            ][:limit]
         return rows
 
     def update_ticket_status(self, workspace_id: str, ticket_id: str, status: str) -> dict[str, Any] | None:

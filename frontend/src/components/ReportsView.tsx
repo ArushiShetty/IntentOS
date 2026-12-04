@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Download } from 'lucide-react';
 
 import { api } from '../api';
+import { humanFailureReason } from '../lib/status';
 import type { MonthlyReport } from '../types';
 
 interface ReportsViewProps {
@@ -158,7 +159,7 @@ export function ReportsView({ report, dateFrom, dateTo, onReportUpdated }: Repor
               ) : (
                 failureEntries.map(([code, count]) => (
                   <div className="bar-row" key={code}>
-                    <span title={code}>{code}</span>
+                    <span title={code}>{humanFailureReason(code)}</span>
                     <i style={{ width: `${(count / maxFail) * 100}%` }} />
                     <b>{count}</b>
                   </div>

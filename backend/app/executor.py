@@ -99,8 +99,9 @@ def execute_run(
     }
 
     target_tx_ids = plan_obj.get('target_transaction_ids') or []
-    if target_tx_ids and intent.get('objective') == 'investigate_payment':
+    if target_tx_ids and intent.get('objective') in ('investigate_payment', 'open_linked_ticket'):
         state_bag['transaction'] = repo.get_transaction(actor.workspace_id, target_tx_ids[0])
+        state_bag['related_ticket'] = repo.get_ticket_by_transaction(actor.workspace_id, target_tx_ids[0])
 
     try:
         for step in plan_obj.get('steps', []):
@@ -254,6 +255,12 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
         }
 
     if action_name == 'OPEN_SUPPORT':
+        if obj == 'open_linked_ticket':
+            tx = bag.get('transaction') or {}
+            return {
+                'type': 'OPEN_SUPPORT',
+                'params': {'status': 'all', 'search': tx.get('reference') or intent.get('transaction_reference') or ''},
+            }
         raw_status = filters.get('status')
         tk_status = raw_status if raw_status in ('all', 'open', 'resolved') else 'all'
         return {
@@ -263,7 +270,13 @@ def _build_ui_action(action_name: str, intent: dict[str, Any], bag: dict[str, An
 
     if action_name == 'SELECT_TICKETS':
         selected_ids = bag.get('selected_ticket_ids') or [tk['id'] for tk in (bag.get('created_tickets') or [])]
-        return {'type': 'SELECT_TICKETS', 'params': {'ticket_ids': selected_ids}}
+        return {
+            'type': 'SELECT_TICKETS',
+            'params': {
+                'ticket_ids': selected_ids,
+                'selected_ticket_id': selected_ids[0] if len(selected_ids) == 1 else None,
+            },
+        }
 
     if action_name == 'finalize_support_handoff':
         return None
@@ -350,6 +363,14 @@ def _execute_step(
         st = filters.get('status') or 'all'
         search_q = filters.get('search')
         ticket_ids = set(filters.get('ticket_ids') or [])
+        if intent.get('objective') == 'open_linked_ticket' and bag.get('related_ticket'):
+            rel_tk = bag['related_ticket']
+            tks = repo.list_tickets(ws_id, status='all', search=(bag.get('transaction') or {}).get('reference'), limit=50)
+            if not any(t['id'] == rel_tk['id'] for t in tks):
+                tks = [rel_tk, *tks]
+            bag['selected_ticket_ids'] = [rel_tk['id']]
+            bag['tickets'] = tks
+            return {'count': len(tks), 'status_filter': 'all', 'search': (bag.get('transaction') or {}).get('reference') or '', 'ticket_ids': [rel_tk['id']]}
         tks = repo.list_tickets(ws_id, status=st, search=search_q, limit=50)
         if ticket_ids:
             tks = [t for t in tks if t['id'] in ticket_ids]
@@ -478,6 +499,13 @@ def _build_result_payload(intent: dict[str, Any], bag: dict[str, Any]) -> dict[s
         }
     if obj == 'list_tickets':
         return {**base, 'tickets': bag.get('tickets') or []}
+    if obj == 'open_linked_ticket':
+        return {
+            **base,
+            'transaction': bag.get('transaction'),
+            'related_ticket': bag.get('related_ticket'),
+            'tickets': bag.get('tickets') or [],
+        }
     if obj == 'resolve_ticket':
         return {**base, 'ticket': bag.get('resolved_ticket')}
     if obj == 'monthly_report':

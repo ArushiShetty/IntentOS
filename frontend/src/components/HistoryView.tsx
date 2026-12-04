@@ -74,6 +74,7 @@ export function HistoryView({ runs, actorDisplayName }: HistoryViewProps) {
           <option value="all">All statuses</option>
           <option value="completed">Completed</option>
           <option value="planned">Awaiting approval</option>
+          <option value="cancelled">Cancelled</option>
           <option value="blocked">Blocked</option>
           <option value="failed">Needs attention</option>
         </select>

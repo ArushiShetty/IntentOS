@@ -678,3 +678,73 @@ def test_overview_aggregates_total_count_and_p1_constraint_matrix():
     ]:
         bad_res = client.post('/intents/interpret', headers=op_headers, json={'text': bad}).json()
         assert bad_res['objective'] == 'unsupported', f'{bad} should be unsupported: {bad_res}'
+
+
+def test_checkpoint_07_semantic_disambiguation_and_cancel():
+    client = TestClient(create_app(':memory:'))
+    op_headers = _login(client, '10000000-0000-4000-8000-000000000002')
+
+    # 1. "Open the ticket linked to this payment." must NOT trigger write creation
+    txs = client.get('/transactions?limit=50', headers=op_headers).json()['items']
+    with_ticket = next(t for t in txs if t.get('ticket_id'))
+    without_ticket = next(t for t in txs if t['status'] == 'failed' and not t.get('ticket_id'))
+
+    i_open = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Open the ticket linked to this payment.',
+            'context': {'current_view': 'transaction_detail', 'transaction_id': with_ticket['id'], 'transaction_reference': with_ticket['reference']},
+        },
+    ).json()
+    assert i_open['objective'] == 'open_linked_ticket'
+    assert i_open['write_intent'] is False
+
+    r_open = client.post('/runs/plan', headers=op_headers, json={'intent': i_open, 'auto_execute_readonly': True}).json()['run']
+    assert r_open['status'] == 'completed'
+    assert r_open['plan']['requires_approval'] is False
+    assert r_open['result']['related_ticket']['id'] == with_ticket['ticket_id']
+    assert any(a['type'] == 'SELECT_TICKETS' for a in r_open['result']['ui_actions'])
+
+    # 2. Linked ticket lookup on payment without ticket reports no_op_satisfied without creating a ticket
+    i_missing = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': f'Show me the ticket for {without_ticket["reference"]}.'},
+    ).json()
+    assert i_missing['objective'] == 'open_linked_ticket'
+    r_missing = client.post('/runs/plan', headers=op_headers, json={'intent': i_missing, 'auto_execute_readonly': True}).json()['run']
+    assert r_missing['plan']['status'] == 'no_op_satisfied'
+    assert client.get(f'/transactions/{without_ticket["id"]}', headers=op_headers).json()['ticket_id'] is None
+
+    # 3. Reverse trace: "Show me the payment associated with this ticket."
+    i_rev = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={
+            'text': 'Show me the payment associated with this ticket.',
+            'context': {'current_view': 'tickets', 'selected_ticket_id': with_ticket['ticket_id']},
+        },
+    ).json()
+    assert i_rev['objective'] == 'investigate_payment'
+    assert i_rev['transaction_id'] == with_ticket['id']
+
+    # 4. Generalizations: yesterday, open support tickets list, what went wrong, invalid ref
+    assert client.post('/intents/interpret', headers=op_headers, json={'text': 'Show payments that failed yesterday.'}).json()['filters']['status'] == 'failed'
+    assert client.post('/intents/interpret', headers=op_headers, json={'text': 'List open support tickets.'}).json()['objective'] == 'list_tickets'
+    assert client.post('/intents/interpret', headers=op_headers, json={'text': f'What went wrong with transaction {with_ticket["reference"]}?'}).json()['objective'] == 'investigate_payment'
+    assert client.post('/intents/interpret', headers=op_headers, json={'text': 'Find payment PAY-SYN-99999.'}).json()['clarification_needed'] is True
+
+    # 5. Cancelled approval records status=cancelled and creates 0 tickets
+    before_open = client.get('/overview', headers=op_headers).json()['open_tickets']
+    i_triage = client.post(
+        '/intents/interpret',
+        headers=op_headers,
+        json={'text': 'Create support tickets for failed payments without tickets from the last seven days.'},
+    ).json()
+    r_plan = client.post('/runs/plan', headers=op_headers, json={'intent': i_triage}).json()['run']
+    assert r_plan['status'] == 'planned'
+    cancelled = client.post(f'/runs/{r_plan["id"]}/cancel', headers=op_headers).json()['run']
+    assert cancelled['status'] == 'cancelled'
+    after_open = client.get('/overview', headers=op_headers).json()['open_tickets']
+    assert after_open == before_open

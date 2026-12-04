@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { CheckCircle2, ChevronDown, Clock, ShieldAlert, SkipForward, X, XCircle } from 'lucide-react';
+
 import {
   eventStatusLabel,
   eventTone,
@@ -7,7 +9,7 @@ import {
   runLabel,
   runTone,
 } from '../lib/status';
-import type { IntentContext, RunEvent, RunRecord, StructuredIntent } from '../types';
+import type { IntentContext, MonthlyReport, RunEvent, RunRecord, StructuredIntent, Ticket, Transaction } from '../types';
 
 interface InspectorProps {
   run: RunRecord | null;
@@ -17,11 +19,60 @@ interface InspectorProps {
   clarification: { question: string; type?: string | null } | null;
   open: boolean;
   busy: boolean;
+  canWrite: boolean;
   onToggle: () => void;
+  onDismiss: () => void;
+  onRunSuggestedIntent: (prompt: string) => void;
   onApprove: () => void;
   onRetry: () => void;
   onCancel: () => void;
   onOpenActivity: () => void;
+}
+
+type NodeVisualState =
+  | 'completed'
+  | 'running'
+  | 'awaiting_approval'
+  | 'failed'
+  | 'blocked'
+  | 'skipped'
+  | 'pending';
+
+function nodeStateForStep(
+  stepName: string,
+  requiresApproval: boolean,
+  run: RunRecord | null,
+  events: RunEvent[],
+): { state: NodeVisualState; label: string } {
+  const stepEvents = events.filter((e) => e.action === stepName);
+  const last = stepEvents[stepEvents.length - 1];
+  if (last?.status === 'server_verified' || last?.status === 'ui_confirmed') {
+    return { state: 'completed', label: 'Completed' };
+  }
+  if (last?.status === 'failed') {
+    return { state: 'failed', label: 'Failed' };
+  }
+  if (last?.status === 'blocked') {
+    return { state: 'blocked', label: 'Blocked' };
+  }
+  if (run?.status === 'planned' && requiresApproval) {
+    return { state: 'awaiting_approval', label: 'Awaiting approval' };
+  }
+  if (run?.status === 'completed') {
+    return { state: 'completed', label: 'Completed' };
+  }
+  if (run?.status === 'running') {
+    return { state: 'running', label: 'Running' };
+  }
+  return { state: 'pending', label: 'Pending' };
+}
+
+function NodeIcon({ state }: { state: NodeVisualState }) {
+  if (state === 'completed') return <CheckCircle2 size={13} aria-hidden="true" />;
+  if (state === 'failed' || state === 'blocked') return <XCircle size={13} aria-hidden="true" />;
+  if (state === 'awaiting_approval') return <ShieldAlert size={13} aria-hidden="true" />;
+  if (state === 'skipped') return <SkipForward size={13} aria-hidden="true" />;
+  return <Clock size={13} aria-hidden="true" />;
 }
 
 export function Inspector({
@@ -32,7 +83,10 @@ export function Inspector({
   clarification,
   open,
   busy,
+  canWrite,
   onToggle,
+  onDismiss,
+  onRunSuggestedIntent,
   onApprove,
   onRetry,
   onCancel,
@@ -54,6 +108,7 @@ export function Inspector({
 
   const steps = run?.plan?.steps || [];
   const eliminated = run?.plan?.eliminated_steps || [];
+  const contextSkipped = eliminated.filter((e) => e.reason.startsWith('Skipped by Dijkstra'));
   const perm = run?.plan?.permission_decision;
   const targets = run?.plan?.proposed_targets || [];
   const excluded = run?.plan?.excluded_summary;
@@ -61,11 +116,115 @@ export function Inspector({
   const uiEvents = events.filter((e) => e.status === 'ui_confirmed');
   const retryAllowed = Boolean(run?.status === 'failed' && run?.result?.retry_allowed);
   const isApprovalPending = Boolean(run && run.status === 'planned' && run.plan.requires_approval);
+
+  const txResult = (run?.result?.transaction || null) as Transaction | null;
+  const relatedTicket = (run?.result?.related_ticket || null) as Ticket | null;
+  const reportResult = (run?.result?.report || null) as MonthlyReport | null;
+  const createdTickets = (run?.result?.created_tickets || []) as Ticket[];
+  const skippedDupes = (run?.result?.skipped_duplicates || []) as unknown[];
+  const txsList = (run?.result?.transactions || []) as Transaction[];
+  const comparisonObj = (run?.result?.comparison || null) as { products?: unknown[] } | null;
+
   const outcomeMsg =
     (typeof run?.result?.message === 'string' && run.result.message) ||
     (typeof run?.result?.error === 'string' && run.result.error) ||
     run?.plan?.reason ||
     null;
+
+  // Derive accurate Level-1 Outcome Receipt headline & summary strictly from actual execution results
+  let receiptHeadline = title;
+  let receiptDetail = outcomeMsg || '';
+
+  if (run?.status === 'completed') {
+    const obj = run.intent.objective;
+    if (obj === 'investigate_payment' && txResult) {
+      receiptHeadline = 'Payment located';
+      receiptDetail = `${txResult.failure_code ? humanFailureReason(txResult.failure_code) : txResult.status} · ${txResult.reference}${relatedTicket ? ` · Ticket ${relatedTicket.status}` : ''}`;
+    } else if (obj === 'open_linked_ticket') {
+      if (relatedTicket) {
+        receiptHeadline = `Ticket linked (${relatedTicket.status})`;
+        receiptDetail = `${relatedTicket.summary} · ${txResult?.reference || run.intent.transaction_reference || ''}`;
+      } else {
+        receiptHeadline = 'No linked support ticket';
+        receiptDetail = outcomeMsg || `No ticket exists yet for ${txResult?.reference || run.intent.transaction_reference || 'this payment'}.`;
+      }
+    } else if (obj === 'filter_payments') {
+      receiptHeadline = 'Payments filtered';
+      receiptDetail = `${txsList.length} matching transaction${txsList.length === 1 ? '' : 's'} shown`;
+    } else if (obj === 'compare_products' && comparisonObj?.products) {
+      receiptHeadline = 'Comparison ready';
+      receiptDetail = `${comparisonObj.products.length} products compared side by side`;
+    } else if (obj === 'monthly_report' && reportResult) {
+      receiptHeadline = 'Report ready';
+      receiptDetail = `${reportResult.period_label} · ${reportResult.total_transactions.toLocaleString('en-IN')} transactions`;
+    } else if (obj === 'triage_failed_payments') {
+      if (run.plan.status === 'no_op_satisfied') {
+        receiptHeadline = 'No new tickets required';
+        receiptDetail = outcomeMsg || 'All failed payments in range already have tickets.';
+      } else {
+        receiptHeadline = 'Tickets created & verified';
+        receiptDetail = `${createdTickets.length} created${skippedDupes.length > 0 ? ` · ${skippedDupes.length} skipped` : ''}`;
+      }
+    } else if (obj === 'resolve_ticket') {
+      receiptHeadline = run.plan.status === 'no_op_satisfied' ? 'Already resolved' : 'Ticket resolved & verified';
+      receiptDetail = outcomeMsg || 'Support ticket status updated to resolved.';
+    } else if (obj === 'list_tickets') {
+      const tkItems = (run?.result?.tickets || []) as Ticket[];
+      receiptHeadline = 'Support queue updated';
+      receiptDetail = `${tkItems.length} ticket${tkItems.length === 1 ? '' : 's'} matching filter`;
+    }
+  } else if (isApprovalPending) {
+    receiptHeadline = 'Approval required';
+    receiptDetail = `Review ${targets.length} proposed target record${targets.length === 1 ? '' : 's'} before execution.`;
+  } else if (run?.status === 'failed') {
+    receiptHeadline = retryAllowed ? 'Recoverable interruption' : 'Workflow failed';
+    receiptDetail = outcomeMsg || 'Execution did not complete cleanly.';
+  } else if (run?.status === 'blocked') {
+    receiptHeadline = 'Permission or validation block';
+    receiptDetail = outcomeMsg || 'Action blocked by workspace authorization.';
+  } else if (run?.status === 'cancelled') {
+    receiptHeadline = 'Approval cancelled';
+    receiptDetail = 'No writes were executed.';
+  }
+
+  // Context-aware, permission-checked next actions (never auto-executed, never shown to viewers for writes)
+  const nextActions: { label: string; prompt: string }[] = [];
+  if (run?.status === 'completed') {
+    if (run.intent.objective === 'investigate_payment' && txResult) {
+      if (relatedTicket) {
+        nextActions.push({
+          label: `Open linked ticket (${relatedTicket.status})`,
+          prompt: `Open the ticket linked to ${txResult.reference}.`,
+        });
+      } else if (txResult.status === 'failed' && canWrite) {
+        nextActions.push({
+          label: `Create ticket for ${txResult.reference}`,
+          prompt: `Create a support ticket for ${txResult.reference}.`,
+        });
+      }
+      if (txResult.failure_code) {
+        nextActions.push({
+          label: `Find ${humanFailureReason(txResult.failure_code).toLowerCase()} failures`,
+          prompt: `Show failed payments with ${humanFailureReason(txResult.failure_code).toLowerCase()}.`,
+        });
+      }
+    } else if (run.intent.objective === 'open_linked_ticket' && !relatedTicket && txResult?.status === 'failed' && canWrite) {
+      nextActions.push({
+        label: `Create ticket for ${txResult.reference}`,
+        prompt: `Create a support ticket for ${txResult.reference}.`,
+      });
+    } else if (run.intent.objective === 'monthly_report') {
+      nextActions.push({
+        label: 'Show failed payments',
+        prompt: 'Show failed payments.',
+      });
+    } else if (run.intent.objective === 'triage_failed_payments' && createdTickets.length > 0) {
+      nextActions.push({
+        label: 'Show open support tickets',
+        prompt: 'Show open support tickets.',
+      });
+    }
+  }
 
   const pageSize = 10;
   const totalScopePages = Math.max(1, Math.ceil(targets.length / pageSize));
@@ -76,23 +235,34 @@ export function Inspector({
   const ctxLabel = originContext
     ? [
         originContext.current_view,
-        originContext.transaction_reference ? originContext.transaction_reference : null,
+        originContext.transaction_reference || null,
         originContext.product_ids?.length ? `${originContext.product_ids.length} products` : null,
       ]
         .filter(Boolean)
         .join(' · ')
     : 'overview';
 
+  const actionCountMetric =
+    run && run.status === 'completed'
+      ? `${steps.length} action${steps.length === 1 ? '' : 's'} completed${contextSkipped.length > 0 ? ` · ${contextSkipped.length} unnecessary action${contextSkipped.length === 1 ? '' : 's'} avoided` : ''}`
+      : run
+        ? `${steps.length} planned step${steps.length === 1 ? '' : 's'}${contextSkipped.length > 0 ? ` · ${contextSkipped.length} skipped by context` : ''}`
+        : null;
+
   return (
-    <section className={`inspector ${open || isApprovalPending || retryAllowed || Boolean(clarification) ? '' : 'collapsed'}`} aria-live="polite">
+    <section
+      className={`inspector ${open || isApprovalPending || retryAllowed || Boolean(clarification) ? '' : 'collapsed'}`}
+      aria-live="polite"
+    >
+      {/* Level 1: Compact Outcome Receipt */}
       <div className="inspector-head">
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="receipt-lead">
           <span className="eyebrow">Workflow</span>
-          <strong>{title}</strong>
-          {run && (
-            <span className="muted" style={{ fontSize: 13 }}>
-              {steps.length} step{steps.length === 1 ? '' : 's'}
-              {eliminated.length > 0 ? ` · ${eliminated.length} skipped by context` : ''}
+          <strong>{receiptHeadline}</strong>
+          {receiptDetail && <span className="receipt-detail">{receiptDetail}</span>}
+          {actionCountMetric && (
+            <span className="muted mono" style={{ fontSize: 11 }}>
+              {actionCountMetric}
             </span>
           )}
         </div>
@@ -101,9 +271,38 @@ export function Inspector({
           <button className="quiet" onClick={onToggle} type="button">
             {open ? 'Hide details' : 'View workflow'}
           </button>
+          {!isApprovalPending && !busy && (
+            <button
+              className="quiet"
+              onClick={onDismiss}
+              type="button"
+              aria-label="Dismiss workflow"
+              title="Dismiss"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
       </div>
 
+      {nextActions.length > 0 && !isApprovalPending && (
+        <div className="receipt-next-actions" aria-label="Contextual next actions">
+          <span className="eyebrow">Next</span>
+          {nextActions.map((act) => (
+            <button
+              key={act.label}
+              type="button"
+              className="context-chip"
+              disabled={busy}
+              onClick={() => onRunSuggestedIntent(act.prompt)}
+            >
+              {act.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Exact-scope approval gate */}
       {isApprovalPending && run && (
         <div className="metric inspector-callout approval" data-testid="approval-gate-panel" style={{ marginTop: 10 }}>
           <div className="inspector-head">
@@ -210,7 +409,7 @@ export function Inspector({
         <div className="metric inspector-callout" style={{ marginTop: 10 }}>
           <p className="eyebrow">Recoverable failure</p>
           <b>{outcomeMsg || 'A transient error occurred.'}</b>
-          <div className="toolbar">
+          <div className="toolbar" style={{ marginTop: 10 }}>
             <button className="btn btn-primary" onClick={onRetry} type="button" disabled={busy}>
               Retry safely
             </button>
@@ -218,64 +417,59 @@ export function Inspector({
         </div>
       )}
 
+      {/* Level 2 & Level 3: Visual Workflow + Collapsible Technical Details */}
       {open && (
         <div className="inspector-body">
-          <dl className="inspector-meta">
-            <div>
-              <dt>Original objective</dt>
-              <dd>{run?.intent.raw_text || interpreted?.raw_text || '—'}</dd>
-            </div>
-            <div>
-              <dt>Interpreted constraints</dt>
-              <dd>
-                {run?.intent.objective || interpreted?.objective || '—'}
-                {run?.intent.transaction_reference ? ` · ${run.intent.transaction_reference}` : ''}
-                {run?.intent.time_range_days ? ` · ${run.intent.time_range_days}d` : ''}
-                {Object.keys(run?.intent.filters || {}).length > 0
-                  ? ` · ${JSON.stringify(run?.intent.filters)}`
-                  : ''}
-              </dd>
-            </div>
-            <div>
-              <dt>Origin context (when submitted)</dt>
-              <dd>{ctxLabel}</dd>
-            </div>
-          </dl>
+          <div className="inspector-trace-head">
+            <span className="eyebrow">
+              {run?.status === 'completed'
+                ? 'Completed execution trace'
+                : run?.status === 'running'
+                  ? 'Live execution trace'
+                  : 'Planned workflow graph'}
+            </span>
+            {run && (
+              <span className="muted mono" style={{ fontSize: 11 }}>
+                {run.intent.parser_source.replace(/_/g, ' ')} · cost {run.plan.total_cost}
+                {typeof run.plan.explored_states === 'number' ? ` · ${run.plan.explored_states} states explored` : ''}
+              </span>
+            )}
+          </div>
 
-          {steps.length > 0 && (
+          {(steps.length > 0 || contextSkipped.length > 0) && (
             <div className="flow" role="list">
+              {contextSkipped.map((sk) => (
+                <span key={`skip-${sk.action}`} className="flow-item" role="listitem" title={sk.reason}>
+                  <span className="node skipped">
+                    <SkipForward size={12} aria-hidden="true" /> {sk.action.replace(/_/g, ' ')} (skipped)
+                  </span>
+                </span>
+              ))}
               {steps.map((s, i) => {
-                const ev = events.find((e) => e.action === s.name);
-                const cls =
-                  ev?.status === 'server_verified' || ev?.status === 'ui_confirmed'
+                const { state, label: stLabel } = nodeStateForStep(s.name, s.requires_approval, run, events);
+                const visualCls =
+                  state === 'completed'
                     ? 'done'
-                    : ev?.status === 'failed' || ev?.status === 'blocked'
-                      ? 'blocked'
-                      : run?.status === 'completed'
-                        ? 'done'
-                        : run?.status === 'running'
-                          ? 'active'
+                    : state === 'running'
+                      ? 'active'
+                      : state === 'failed' || state === 'blocked'
+                        ? 'blocked'
+                        : state === 'awaiting_approval'
+                          ? 'approval'
                           : 'pending';
                 return (
                   <span key={`${s.name}-${i}`} className="flow-item" role="listitem">
-                    {i > 0 && <i className={`flow-link ${cls === 'done' || cls === 'active' ? 'live' : ''}`} />}
-                    <span className={`node ${cls}`} title={`${s.verification} (cost ${s.cost})`}>
-                      {s.name.replace(/_/g, ' ')}
+                    {(i > 0 || contextSkipped.length > 0) && (
+                      <i className={`flow-link ${visualCls === 'done' || visualCls === 'active' ? 'live' : ''}`} />
+                    )}
+                    <span className={`node ${visualCls}`} title={`${stLabel}: ${s.verification} (cost ${s.cost})`}>
+                      <NodeIcon state={state} />
+                      {s.label || s.name.replace(/_/g, ' ')}
                     </span>
                   </span>
                 );
               })}
             </div>
-          )}
-
-          {run && (
-            <p className="inspector-stats">
-              <span>{steps.length} planned actions</span>
-              <span>Graph cost {run.plan.total_cost}</span>
-              <span>{eliminated.length} eliminated</span>
-              {typeof run.plan.explored_states === 'number' && <span>{run.plan.explored_states} states explored</span>}
-              <span>{run.intent.parser_source}</span>
-            </p>
           )}
 
           <div className="inspector-grid">
@@ -297,7 +491,9 @@ export function Inspector({
                     ? `Exact-scope confirmation required (${targets.length} record${targets.length === 1 ? '' : 's'})`
                     : run.approved_at
                       ? `Approved at ${new Date(run.approved_at).toLocaleTimeString()}`
-                      : 'Write scope gated by approval'
+                      : run.status === 'cancelled'
+                        ? 'Cancelled — no writes executed'
+                        : 'Write scope gated by approval'
                   : 'Read-only path — human approval not required'}
               </p>
             </article>
@@ -321,25 +517,77 @@ export function Inspector({
             </article>
           </div>
 
-          {events.length > 0 && (
-            <div className="timeline">
-              {events.map((e) => (
-                <div key={e.id}>
-                  <span className={`dot tone-${eventTone(e.status)}`} />
-                  <span>
-                    <b>{e.action.replace(/_/g, ' ')}</b> — {eventStatusLabel(e.status)}
-                  </span>
-                  <span className="mono">{new Date(e.created_at).toLocaleTimeString()}</span>
+          {/* Level 3: Collapsible Technical Details */}
+          <details className="inspector-tech">
+            <summary>
+              <ChevronDown size={14} aria-hidden="true" /> Technical details, planner diagnostics &amp; execution events
+            </summary>
+            <div className="inspector-tech-body">
+              <dl className="inspector-meta">
+                <div>
+                  <dt>Original objective</dt>
+                  <dd>{run?.intent.raw_text || interpreted?.raw_text || '—'}</dd>
                 </div>
-              ))}
-            </div>
-          )}
+                <div>
+                  <dt>Structured intent &amp; constraints</dt>
+                  <dd className="mono">
+                    {run?.intent.objective || interpreted?.objective || '—'}
+                    {run?.intent.transaction_reference ? ` · ${run.intent.transaction_reference}` : ''}
+                    {run?.intent.time_range_days ? ` · ${run.intent.time_range_days}d` : ''}
+                    {Object.keys(run?.intent.filters || {}).length > 0
+                      ? ` · ${JSON.stringify(run?.intent.filters)}`
+                      : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Starting context (when submitted)</dt>
+                  <dd className="mono">{ctxLabel}</dd>
+                </div>
+                {run && (
+                  <div>
+                    <dt>Goal facts &amp; Run ID</dt>
+                    <dd className="mono">
+                      [{run.plan.goal_facts?.join(', ') || '—'}] · {run.id} ·{' '}
+                      {new Date(run.created_at).toLocaleString()}
+                    </dd>
+                  </div>
+                )}
+              </dl>
 
-          {outcomeMsg && !retryAllowed && <p className="inspector-outcome">{outcomeMsg}</p>}
+              {eliminated.length > 0 && (
+                <div style={{ marginBottom: 10 }}>
+                  <p className="eyebrow" style={{ marginBottom: 4 }}>
+                    Eliminated or skipped actions ({eliminated.length})
+                  </p>
+                  <ul className="eliminated-list">
+                    {eliminated.map((el) => (
+                      <li key={el.action} className="mono">
+                        {el.action}: {el.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {events.length > 0 && (
+                <div className="timeline">
+                  {events.map((e) => (
+                    <div key={e.id}>
+                      <span className={`dot tone-${eventTone(e.status)}`} />
+                      <span>
+                        <b>{e.action.replace(/_/g, ' ')}</b> — {eventStatusLabel(e.status)}
+                      </span>
+                      <span className="mono">{new Date(e.created_at).toLocaleTimeString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </details>
 
           {run && (
             <button className="quiet audit-link" type="button" onClick={onOpenActivity}>
-              Open audit history
+              Open in Activity audit history
             </button>
           )}
         </div>

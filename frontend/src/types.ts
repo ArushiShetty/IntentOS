@@ -123,6 +123,7 @@ export interface StructuredIntent {
     | 'investigate_payment'
     | 'filter_payments'
     | 'triage_failed_payments'
+    | 'open_linked_ticket'
     | 'list_tickets'
     | 'resolve_ticket'
     | 'monthly_report'

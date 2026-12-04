@@ -47,7 +47,12 @@ export interface UiDispatchHandlers {
   setProductFilters: (next: Partial<ProductFilters>) => void;
   setSelectedProductIds: (ids: string[], openComparison: boolean) => void;
   setReportState: (report: MonthlyReport | null, from?: string, to?: string) => void;
-  setTicketFilterStatus: (status: 'all' | 'open' | 'resolved', highlightIds: string[]) => void;
+  setTicketFilterStatus: (
+    status: 'all' | 'open' | 'resolved',
+    highlightIds: string[],
+    selectedTicketId?: string | null,
+    search?: string,
+  ) => void;
 }
 
 export interface UiDispatchOutcome {
@@ -72,6 +77,8 @@ export function dispatchUiActions(
   let finalRoute = currentRoute;
   let selectedId = currentSelectedTxId;
   let detailOpen = currentDetailOpen;
+  let ticketStatusState: 'all' | 'open' | 'resolved' = 'all';
+  let ticketSearchState: string | undefined = undefined;
 
   for (const cmd of commands) {
     if (!ALLOWLISTED_ACTIONS.has(cmd.type)) continue;
@@ -160,15 +167,17 @@ export function dispatchUiActions(
         break;
       }
       case 'OPEN_SUPPORT': {
-        const st =
+        ticketStatusState =
           p.status === 'open' || p.status === 'resolved' || p.status === 'all' ? p.status : 'all';
-        handlers.setTicketFilterStatus(st, []);
+        ticketSearchState = typeof p.search === 'string' ? p.search : '';
+        handlers.setTicketFilterStatus(ticketStatusState, [], null, ticketSearchState);
         confirmedActions.push('OPEN_SUPPORT');
         break;
       }
       case 'SELECT_TICKETS': {
         const ids = Array.isArray(p.ticket_ids) ? (p.ticket_ids as string[]) : [];
-        handlers.setTicketFilterStatus('all', ids);
+        const selTicketId = typeof p.selected_ticket_id === 'string' ? p.selected_ticket_id : null;
+        handlers.setTicketFilterStatus(ticketStatusState, ids, selTicketId, ticketSearchState);
         confirmedActions.push('SELECT_TICKETS');
         break;
       }

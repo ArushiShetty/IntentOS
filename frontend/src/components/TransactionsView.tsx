@@ -20,6 +20,7 @@ interface TransactionsViewProps {
   onSelectTransaction: (tx: Transaction | null, openDetail: boolean) => void;
   onTicketCreated: () => Promise<void>;
   onInvestigateWithIntent: (tx: Transaction) => void;
+  onOpenLinkedTicket?: (tx: Transaction) => void;
 }
 
 function formatAmount(minor: number, currency: string): string {
@@ -41,6 +42,7 @@ export function TransactionsView({
   onSelectTransaction,
   onTicketCreated,
   onInvestigateWithIntent,
+  onOpenLinkedTicket,
 }: TransactionsViewProps) {
   const [summary, setSummary] = useState('');
   const [creating, setCreating] = useState(false);
@@ -127,7 +129,7 @@ export function TransactionsView({
       <div className="page-head">
         <p className="eyebrow">Payments</p>
         <h1>Transactions</h1>
-        <p>Server-paginated demonstration records. Exact references resolve directly without walking pages.</p>
+        <p>Search, investigate and manage workspace payments.</p>
       </div>
 
       <div className="metrics">
@@ -185,177 +187,191 @@ export function TransactionsView({
         </div>
       )}
 
-      <div className="table">
-        <table>
-          <thead>
-            <tr>
-              <th>Reference</th>
-              <th>Merchant</th>
-              <th>Amount</th>
-              <th>Status</th>
-              <th>Failure Reason</th>
-              <th>Ticket</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && filtered.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="empty">
-                  Loading authorized transactions…
-                </td>
-              </tr>
-            ) : filtered.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="empty">
-                  {filters.search ? `No payment matches “${filters.search}”.` : 'No transactions match the current filter.'}
-                </td>
-              </tr>
-            ) : (
-              filtered.map((tx) => {
-                const isSelected = activeTx?.id === tx.id;
-                const statusTone = tx.status === 'failed' ? 'rose' : tx.status === 'succeeded' ? 'mint' : 'amber';
-                return (
-                  <tr
-                    key={tx.id}
-                    ref={isSelected ? selectedRowRef : undefined}
-                    data-testid={`tx-row-${tx.reference}`}
-                    className={isSelected ? 'selected selected-row hit' : undefined}
-                    onClick={() => handleRowClick(tx)}
-                  >
-                    <td>
-                      <button type="button" className="row" onClick={() => handleRowClick(tx)}>
-                        <span className="mono">{tx.reference}</span>
-                      </button>
-                    </td>
-                    <td>{tx.customer_label}</td>
-                    <td className="mono">{formatAmount(tx.amount_minor, tx.currency)}</td>
-                    <td>
-                      <span className={`pill ${statusTone}`}>{tx.status}</span>
-                    </td>
-                    <td>{humanFailureReason(tx.failure_code)}</td>
-                    <td>
-                      {tx.ticket_id ? (
-                        <span className="pill iris">{tx.ticket_status || 'open'}</span>
-                      ) : (
-                        <span className="muted">None</span>
-                      )}
+      <div className={`service-split ${detailOpen && activeTx ? 'with-detail' : ''}`}>
+        <div className="service-main">
+          <div className="table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Reference</th>
+                  <th>Merchant</th>
+                  <th>Amount</th>
+                  <th>Status</th>
+                  <th>Failure Reason</th>
+                  <th>Ticket</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loading && filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="empty">
+                      Loading authorized transactions…
                     </td>
                   </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {onPageChange && (
-        <div className="pager">
-          <span className="muted">
-            {isExactLookup
-              ? `Exact reference lookup (${filtered.length} matching) · pagination paused`
-              : `Page ${page + 1} · showing ${filtered.length} of ${effectiveMatchedCount.toLocaleString('en-IN')} matching record(s) (50/page)`}
-          </span>
-          <div className="toolbar">
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={isExactLookup || page === 0 || loading}
-              onClick={() => onPageChange(page - 1)}
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={isExactLookup || transactions.length < 50 || loading}
-              onClick={() => onPageChange(page + 1)}
-            >
-              Next
-            </button>
-          </div>
-        </div>
-      )}
-
-      {detailOpen && activeTx && (
-        <div className="drawer-backdrop docked" onClick={() => onSelectTransaction(activeTx, false)}>
-          <aside
-            className="drawer"
-            role="dialog"
-            aria-label="Transaction detail"
-            data-testid="transaction-detail-panel"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="inspector-head">
-              <div>
-                <p className="eyebrow">Payment detail</p>
-                <h2 style={{ margin: '6px 0 0', fontFamily: 'var(--heading)' }}>{activeTx.reference}</h2>
-              </div>
-              <button
-                ref={closeDrawerRef}
-                type="button"
-                className="quiet"
-                onClick={() => onSelectTransaction(activeTx, false)}
-                aria-label="Close detail"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <h3>{formatAmount(activeTx.amount_minor, activeTx.currency)}</h3>
-            <span className={`pill ${activeTx.status === 'failed' ? 'rose' : activeTx.status === 'succeeded' ? 'mint' : 'amber'}`}>
-              {activeTx.status}
-            </span>
-            <p className="muted">
-              Merchant: {activeTx.customer_label} · {new Date(activeTx.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
-            </p>
-            <p>
-              <b>Failure diagnosis:</b>{' '}
-              {activeTx.failure_code
-                ? `${humanFailureReason(activeTx.failure_code)} — ${activeTx.failure_detail || 'Processor failure.'}`
-                : 'No failure recorded.'}
-            </p>
-            {activeTx.failure_code && (
-              <p className="muted mono" style={{ fontSize: 12 }}>
-                Code: {activeTx.failure_code}
-              </p>
-            )}
-
-            {activeTx.ticket_id ? (
-              <div className="metric" data-testid="linked-ticket-box">
-                <span className="eyebrow">Linked support ticket</span>
-                <p style={{ margin: '6px 0 0' }}>
-                  <span className="pill iris">{activeTx.ticket_status || 'open'}</span>{' '}
-                  {activeTx.ticket_summary || 'Support ticket exists for this payment.'}
-                </p>
-              </div>
-            ) : canWrite ? (
-              <form onSubmit={handleCreateTicket} style={{ display: 'grid', gap: 10 }}>
-                <label style={{ display: 'grid', gap: 6 }}>
-                  <span className="eyebrow">Create support ticket</span>
-                  <input
-                    type="text"
-                    value={summary}
-                    onChange={(e) => setSummary(e.target.value)}
-                    placeholder={`Investigate ${activeTx.reference}`}
-                  />
-                </label>
-                {feedback && (
-                  <p className={feedback.kind === 'danger' ? 'form-error' : 'inspector-outcome'}>{feedback.text}</p>
+                ) : filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="empty">
+                      {filters.search ? `No payment matches “${filters.search}”.` : 'No transactions match the current filter.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map((tx) => {
+                    const isSelected = activeTx?.id === tx.id;
+                    const statusTone = tx.status === 'failed' ? 'rose' : tx.status === 'succeeded' ? 'mint' : 'amber';
+                    return (
+                      <tr
+                        key={tx.id}
+                        ref={isSelected ? selectedRowRef : undefined}
+                        data-testid={`tx-row-${tx.reference}`}
+                        className={isSelected ? 'selected selected-row hit' : undefined}
+                        onClick={() => handleRowClick(tx)}
+                      >
+                        <td>
+                          <button type="button" className="row" onClick={() => handleRowClick(tx)}>
+                            <span className="mono">{tx.reference}</span>
+                          </button>
+                        </td>
+                        <td>{tx.customer_label}</td>
+                        <td className="mono">{formatAmount(tx.amount_minor, tx.currency)}</td>
+                        <td>
+                          <span className={`pill ${statusTone}`}>{tx.status}</span>
+                        </td>
+                        <td>{humanFailureReason(tx.failure_code)}</td>
+                        <td>
+                          {tx.ticket_id ? (
+                            <span className="pill iris">{tx.ticket_status || 'open'}</span>
+                          ) : (
+                            <span className="muted">None</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
-                <button type="submit" className="btn btn-primary" disabled={creating}>
-                  {creating ? 'Creating…' : 'Create support ticket'}
-                </button>
-              </form>
-            ) : (
-              <p className="muted">Viewer role is read-only; ticket creation requires operator or admin access.</p>
-            )}
+              </tbody>
+            </table>
+          </div>
 
-            <button type="button" className="btn btn-ghost" onClick={() => onInvestigateWithIntent(activeTx)}>
-              Investigate in Intent Console
-            </button>
-          </aside>
+          {onPageChange && (
+            <div className="pager">
+              <span className="muted">
+                {isExactLookup
+                  ? `Exact reference lookup (${filtered.length} matching) · pagination paused`
+                  : `Page ${page + 1} · showing ${filtered.length} of ${effectiveMatchedCount.toLocaleString('en-IN')} matching record(s) (50/page)`}
+              </span>
+              <div className="toolbar">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={isExactLookup || page === 0 || loading}
+                  onClick={() => onPageChange(page - 1)}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={isExactLookup || transactions.length < 50 || loading}
+                  onClick={() => onPageChange(page + 1)}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
-      )}
+
+        {detailOpen && activeTx && (
+          <div className="detail-dock-wrap" onClick={() => onSelectTransaction(activeTx, false)}>
+            <aside
+              className="detail-dock drawer"
+              role="dialog"
+              aria-label="Transaction detail"
+              data-testid="transaction-detail-panel"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="inspector-head">
+                <div>
+                  <p className="eyebrow">Payment detail</p>
+                  <h2 style={{ margin: '6px 0 0', fontFamily: 'var(--heading)' }}>{activeTx.reference}</h2>
+                </div>
+                <button
+                  ref={closeDrawerRef}
+                  type="button"
+                  className="quiet"
+                  onClick={() => onSelectTransaction(activeTx, false)}
+                  aria-label="Close detail"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <h3>{formatAmount(activeTx.amount_minor, activeTx.currency)}</h3>
+              <span className={`pill ${activeTx.status === 'failed' ? 'rose' : activeTx.status === 'succeeded' ? 'mint' : 'amber'}`}>
+                {activeTx.status}
+              </span>
+              <p className="muted">
+                Merchant: {activeTx.customer_label} · {new Date(activeTx.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              </p>
+              <p>
+                <b>Failure diagnosis:</b>{' '}
+                {activeTx.failure_code
+                  ? `${humanFailureReason(activeTx.failure_code)} — ${activeTx.failure_detail || 'Processor failure.'}`
+                  : 'No failure recorded.'}
+              </p>
+              {activeTx.failure_code && (
+                <p className="muted mono" style={{ fontSize: 12 }}>
+                  Code: {activeTx.failure_code}
+                </p>
+              )}
+
+              {activeTx.ticket_id ? (
+                <div className="metric" data-testid="linked-ticket-box" style={{ display: 'grid', gap: 10 }}>
+                  <span className="eyebrow">Linked support ticket</span>
+                  <p style={{ margin: 0 }}>
+                    <span className="pill iris">{activeTx.ticket_status || 'open'}</span>{' '}
+                    {activeTx.ticket_summary || 'Support ticket exists for this payment.'}
+                  </p>
+                  {onOpenLinkedTicket && (
+                    <button type="button" className="btn btn-ghost" onClick={() => onOpenLinkedTicket(activeTx)}>
+                      Open ticket in Support
+                    </button>
+                  )}
+                </div>
+              ) : canWrite ? (
+                <form onSubmit={handleCreateTicket} style={{ display: 'grid', gap: 10 }}>
+                  <label style={{ display: 'grid', gap: 6 }}>
+                    <span className="eyebrow">Create support ticket</span>
+                    <input
+                      type="text"
+                      value={summary}
+                      onChange={(e) => setSummary(e.target.value)}
+                      placeholder={`Investigate ${activeTx.reference}`}
+                    />
+                  </label>
+                  {feedback && (
+                    <p className={feedback.kind === 'danger' ? 'form-error' : 'inspector-outcome'}>{feedback.text}</p>
+                  )}
+                  <button type="submit" className="btn btn-primary" disabled={creating}>
+                    {creating ? 'Creating…' : 'Create support ticket'}
+                  </button>
+                </form>
+              ) : (
+                <p className="muted">Viewer role is read-only; ticket creation requires operator or admin access.</p>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ marginTop: 12 }}
+                onClick={() => onInvestigateWithIntent(activeTx)}
+              >
+                Investigate in Intent Console
+              </button>
+            </aside>
+          </div>
+        )}
+      </div>
     </>
   );
 }

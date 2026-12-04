@@ -107,10 +107,14 @@ export function App() {
   const [reportDateTo, setReportDateTo] = useState('');
 
   const [ticketFilterStatus, setTicketFilterStatus] = useState<'all' | 'open' | 'resolved'>('all');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [ticketPage, setTicketPage] = useState(0);
+  const [tkLoading, setTkLoading] = useState(false);
   const [highlightedTicketIds, setHighlightedTicketIds] = useState<string[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [lastCreatedTicketIds, setLastCreatedTicketIds] = useState<string[]>([]);
   const [activeIntentFilters, setActiveIntentFilters] = useState<Record<string, unknown>>({});
+  const [consoleSuggestionsOpen, setConsoleSuggestionsOpen] = useState(false);
 
   // Workspace shell UI state
   const [collapsed, setCollapsed] = useState(false);
@@ -234,7 +238,13 @@ export function App() {
       tasks.push(api.listProducts(undefined, { limit: 50 }).then((r) => setProducts(r.items)));
     }
     if (tab === 'tickets' && tickets === null) {
-      tasks.push(api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)));
+      setTkLoading(true);
+      tasks.push(
+        api
+          .listTickets(undefined, { limit: 50, offset: ticketPage * 50 })
+          .then((r) => setTickets(r.items))
+          .finally(() => setTkLoading(false)),
+      );
     }
     if ((tab === 'overview' || tab === 'history') && runs === null) {
       tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
@@ -265,13 +275,22 @@ export function App() {
       );
     }
     if (tickets !== null) {
-      tasks.push(api.listTickets(undefined, { limit: 50 }).then((r) => setTickets(r.items)));
+      tasks.push(
+        api
+          .listTickets(undefined, {
+            limit: 50,
+            offset: ticketPage * 50,
+            status: ticketFilterStatus !== 'all' ? ticketFilterStatus : undefined,
+            search: ticketSearch.trim() || undefined,
+          })
+          .then((r) => setTickets(r.items)),
+      );
     }
     if (runs !== null) {
       tasks.push(api.listRuns(undefined, 20).then((r) => setRuns(r.items)));
     }
     await Promise.all(tasks);
-  }, [overview, transactions, tickets, runs, txPage]);
+  }, [overview, transactions, tickets, runs, txPage, ticketPage, ticketFilterStatus, ticketSearch]);
 
   const handleSelectTransaction = useCallback((tx: Transaction | null, openDetail: boolean) => {
     if (tx) {
@@ -331,6 +350,52 @@ export function App() {
     [fetchTransactionsPage, transactionFilters],
   );
 
+  const fetchTicketsPage = useCallback(
+    async (page: number, nextStatus: 'all' | 'open' | 'resolved', nextSearch: string) => {
+      if (!session) return;
+      setTkLoading(true);
+      try {
+        const res = await api.listTickets(undefined, {
+          limit: 50,
+          offset: page * 50,
+          status: nextStatus !== 'all' ? nextStatus : undefined,
+          search: nextSearch.trim() || undefined,
+        });
+        setTickets(res.items);
+      } finally {
+        setTkLoading(false);
+      }
+    },
+    [session],
+  );
+
+  const handleTicketFilterChange = useCallback(
+    (nextStatus: 'all' | 'open' | 'resolved') => {
+      setTicketFilterStatus(nextStatus);
+      setTicketPage(0);
+      void fetchTicketsPage(0, nextStatus, ticketSearch);
+    },
+    [fetchTicketsPage, ticketSearch],
+  );
+
+  const handleTicketSearchChange = useCallback(
+    (nextSearch: string) => {
+      setTicketSearch(nextSearch);
+      setTicketPage(0);
+      void fetchTicketsPage(0, ticketFilterStatus, nextSearch);
+    },
+    [fetchTicketsPage, ticketFilterStatus],
+  );
+
+  const handleTicketPageChange = useCallback(
+    (nextPage: number) => {
+      const clamped = Math.max(0, nextPage);
+      setTicketPage(clamped);
+      void fetchTicketsPage(clamped, ticketFilterStatus, ticketSearch);
+    },
+    [fetchTicketsPage, ticketFilterStatus, ticketSearch],
+  );
+
   const dispatchHandlers: UiDispatchHandlers = useMemo(
     () => ({
       navigate,
@@ -346,9 +411,11 @@ export function App() {
         if (from) setReportDateFrom(from);
         if (to) setReportDateTo(to);
       },
-      setTicketFilterStatus: (status, highlightIds) => {
+      setTicketFilterStatus: (status, highlightIds, selTicketId, search) => {
         setTicketFilterStatus(status);
         setHighlightedTicketIds(highlightIds);
+        if (search !== undefined) setTicketSearch(search);
+        if (selTicketId !== undefined) setSelectedTicketId(selTicketId);
       },
     }),
     [navigate, handleSelectTransaction],
@@ -375,6 +442,7 @@ export function App() {
       const filteredTxs = (run.result?.transactions || null) as Transaction[] | null;
       const filteredTickets = (run.result?.tickets || null) as Ticket[] | null;
       const createdTickets = (run.result?.created_tickets || []) as Ticket[];
+      const linkedTicket = (run.result?.related_ticket || null) as Ticket | null;
       if (createdTickets.length > 0) {
         setLastCreatedTicketIds(createdTickets.map((t) => t.id));
         setTickets((prev) => {
@@ -396,6 +464,11 @@ export function App() {
         });
       } else if (interpreted?.objective === 'list_tickets' && Array.isArray(filteredTickets)) {
         setTickets(filteredTickets);
+        setTicketPage(0);
+      } else if (interpreted?.objective === 'open_linked_ticket' && Array.isArray(filteredTickets)) {
+        setTickets(filteredTickets);
+        setTicketPage(0);
+        if (linkedTicket) setSelectedTicketId(linkedTicket.id);
       } else if (interpreted?.objective === 'triage_failed_payments' && createdTickets.length > 0) {
         setActiveIntentFilters({});
       }
@@ -409,6 +482,10 @@ export function App() {
           detailOpen,
           dispatchHandlers,
         );
+        setBannerNotice({
+          kind: 'info',
+          message: `Completed in ${run.plan.steps.length} step${run.plan.steps.length === 1 ? '' : 's'}.`,
+        });
         const exportAction = uiActions.find((a) => a.type === 'OPEN_REPORT' && Boolean(a.params?.export_csv));
         if (exportAction && rep) {
           void api.downloadMonthlyCsv({ from: rep.date_from, to: rep.date_to });
@@ -423,11 +500,10 @@ export function App() {
           setActiveRun(ackRes.run);
           setActiveEvents(ackRes.events);
         }
-        setBannerNotice({
-          kind: 'info',
-          message: `Completed in ${run.plan.steps.length} step${run.plan.steps.length === 1 ? '' : 's'}.`,
-        });
       } else if (run.plan.status === 'no_op_satisfied') {
+        if (mergedTx) {
+          dispatchHandlers.setSelectedTransaction(mergedTx, true);
+        }
         setBannerNotice({
           kind: 'info',
           message: String(run.result?.message || run.plan.reason || 'Objective already satisfied.'),
@@ -436,12 +512,14 @@ export function App() {
         dispatchHandlers.setSelectedTransaction(mergedTx, true);
         setBannerNotice({
           kind: 'info',
-          message: `${mergedTx.reference} is already open in Payments (0 extra steps needed).`,
+          message: `${mergedTx.reference} (${mergedTx.failure_code || mergedTx.status}) verified in Payments (0 extra steps needed).`,
         });
       }
 
       if (createdTickets.length > 0 || interpreted?.objective === 'resolve_ticket') {
         await refreshAfterWrite();
+      } else if (runs !== null) {
+        void api.listRuns(undefined, 20).then((r) => setRuns(r.items));
       }
     },
     [detailOpen, dispatchHandlers, pathname, refreshAfterWrite, selectedTransaction?.id],
@@ -478,6 +556,15 @@ export function App() {
 
         if (interpreted.clarification_needed) {
           if (interpreted.clarification_type === 'select_products') {
+            const f = interpreted.filters || {};
+            dispatchHandlers.setProductFilters({
+              category: typeof f.category === 'string' ? f.category : 'all',
+              maxPriceInr: typeof f.max_price_minor === 'number' ? String(Math.round(f.max_price_minor / 100)) : '',
+              sortBy: (f.sort_by as ProductFilters['sortBy']) || 'price_asc',
+            });
+            if (Array.isArray(interpreted.product_ids)) {
+              dispatchHandlers.setSelectedProductIds(interpreted.product_ids, false);
+            }
             navigate('/app/products');
           }
           const msg = interpreted.clarification_question || 'Please provide additional details.';
@@ -571,6 +658,25 @@ export function App() {
     }
   }, [activeInterpreted, activeRun, applyCompletedRun, intentBusy]);
 
+  const handleCancelRun = useCallback(async () => {
+    if (!activeRun || intentBusy) return;
+    setIntentBusy(true);
+    try {
+      const res = await api.cancelRun(activeRun.id);
+      setActiveRun(res.run);
+      setActiveEvents(res.events);
+      setBannerNotice({ kind: 'info', message: 'Approval cancelled. No writes executed.' });
+      if (runs !== null) {
+        void api.listRuns(undefined, 20).then((r) => setRuns(r.items));
+      }
+    } catch {
+      setActiveRun({ ...activeRun, status: 'cancelled' });
+      setBannerNotice({ kind: 'info', message: 'Approval cancelled. No writes executed.' });
+    } finally {
+      setIntentBusy(false);
+    }
+  }, [activeRun, intentBusy, runs]);
+
   function handleAuthenticated() {
     void restoreSession().then(() => {
       navigate(returnTo.startsWith('/app') ? returnTo : '/app/overview');
@@ -600,6 +706,8 @@ export function App() {
     setLastCreatedTicketIds([]);
     setActiveIntentFilters({});
     setSelectedTicketId(null);
+    setTicketSearch('');
+    setTicketPage(0);
     navigate('/');
   }
 
@@ -763,6 +871,8 @@ export function App() {
                 ref={intentInputRef}
                 type="text"
                 value={intentQuery}
+                onFocus={() => setConsoleSuggestionsOpen(true)}
+                onBlur={() => window.setTimeout(() => setConsoleSuggestionsOpen(false), 180)}
                 onChange={(e) => setIntentQuery(e.target.value)}
                 placeholder="Describe what you want to accomplish (e.g. Find why PAY-SYN-1001 failed)"
                 aria-label="Global intent bar"
@@ -795,10 +905,10 @@ export function App() {
               </div>
             )}
 
-            {!compactConsole && (
+            {(!compactConsole || consoleSuggestionsOpen) && (
               <div className="chips">
                 {SUGGESTIONS.map((s) => (
-                  <button key={s} type="button" onClick={() => void launchIntent(s)}>
+                  <button key={s} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => void launchIntent(s)}>
                     {s}
                   </button>
                 ))}
@@ -814,15 +924,17 @@ export function App() {
             clarification={clarification}
             open={inspectorOpen}
             busy={intentBusy}
+            canWrite={session.role === 'operator' || session.role === 'admin'}
             onToggle={() => setInspectorOpen((o) => !o)}
+            onDismiss={() => {
+              setActiveRun(null);
+              setClarification(null);
+              setBannerNotice(null);
+            }}
+            onRunSuggestedIntent={(prompt) => void launchIntent(prompt)}
             onApprove={() => void handleApproveRun()}
             onRetry={() => void handleRetryRun()}
-            onCancel={() => {
-              if (activeRun) {
-                setActiveRun({ ...activeRun, status: 'cancelled' });
-                setBannerNotice({ kind: 'info', message: 'Approval cancelled. No writes executed.' });
-              }
-            }}
+            onCancel={() => void handleCancelRun()}
             onOpenActivity={() => navigate('/app/history')}
           />
 
@@ -831,10 +943,9 @@ export function App() {
               <>
                 <div className="page-head">
                   <p className="eyebrow">Overview</p>
-                  <h1>Operational snapshot</h1>
+                  <h1>Good day, {session.name.split(' ')[0]}</h1>
                   <p>
-                    {session.workspace_name} · signed in as {session.name} ({session.role}) ·{' '}
-                    {overview?.period_label || 'Workspace metrics'}.
+                    {session.workspace_name} · {session.role} · {overview?.period_label || 'Workspace metrics'}.
                   </p>
                 </div>
 
@@ -972,6 +1083,7 @@ export function App() {
                 onSelectTransaction={handleSelectTransaction}
                 onTicketCreated={refreshAfterWrite}
                 onInvestigateWithIntent={handleInvestigateWithIntent}
+                onOpenLinkedTicket={(tx) => void launchIntent(`Open the ticket linked to ${tx.reference}.`)}
               />
             )}
 
@@ -980,10 +1092,23 @@ export function App() {
                 role={session.role}
                 tickets={tkList}
                 statusFilter={ticketFilterStatus}
+                searchQuery={ticketSearch}
+                page={ticketPage}
+                loading={tkLoading}
                 highlightedTicketIds={highlightedTicketIds}
-                onFilterChange={setTicketFilterStatus}
+                selectedTicketId={selectedTicketId}
+                onFilterChange={handleTicketFilterChange}
+                onSearchChange={handleTicketSearchChange}
+                onPageChange={handleTicketPageChange}
                 onTicketUpdated={refreshAfterWrite}
                 onSelectTicket={setSelectedTicketId}
+                onViewLinkedPayment={(tk) =>
+                  void launchIntent(
+                    tk.transaction_reference
+                      ? `Find why ${tk.transaction_reference} failed.`
+                      : 'Show me the payment associated with this ticket.',
+                  )
+                }
               />
             )}
 

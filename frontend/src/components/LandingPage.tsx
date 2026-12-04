@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { ArrowRight, FileBarChart, Package, Shield, Ticket, Wallet } from 'lucide-react';
+import { ArrowRight, CheckCircle2, FileBarChart, History, LockKeyhole, Package, ShieldCheck, Ticket, Wallet } from 'lucide-react';
 
 import { Logo } from '../ui/Logo';
 import { Reveal } from '../ui/Reveal';
@@ -204,19 +204,47 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           </article>
         </div>
 
+        <div className="compare" style={{ marginTop: 28 }}>
+          <article>
+            <p className="eyebrow">Measured workspace navigation</p>
+            <div className="stat">6 → 1</div>
+            <p className="muted">
+              A multi-page task (open service, filter records, check ticket state, inspect failure) collapses from six manual hops into one stated objective.
+            </p>
+          </article>
+          <article>
+            <p className="eyebrow">Trust &amp; verification</p>
+            <div className="stat">2 layers</div>
+            <p className="muted">
+              Server data execution and client UI state transitions are verified independently before recording the audit trail.
+            </p>
+          </article>
+        </div>
+        <p className="footnote">
+          Step counts reflect documented navigation sequences across Products, Payments, Support, and Reports in this workspace.
+        </p>
+
         <div className="trust" style={{ marginTop: '24px' }}>
-          {[
-            ['Permission-aware', 'Every action is validated server-side against your authenticated workspace role.'],
-            ['Exact-scope approval', 'Writes present exact target records and scope hashes before execution.'],
-            ['Verified outcomes', 'Server data and client UI state are verified independently.'],
-            ['Auditable history', 'Objectives, plans, approvals, and manual mutations persist in the activity log.'],
-          ].map(([t, d]) => (
-            <article key={t}>
-              <Shield size={16} />
-              <h3>{t}</h3>
-              <p>{d}</p>
-            </article>
-          ))}
+          <article>
+            <LockKeyhole size={16} />
+            <h3>Permission-aware</h3>
+            <p>Every action is validated server-side against your authenticated workspace role.</p>
+          </article>
+          <article>
+            <ShieldCheck size={16} />
+            <h3>Exact-scope approval</h3>
+            <p>Writes present exact target records and counts for review before execution.</p>
+          </article>
+          <article>
+            <CheckCircle2 size={16} />
+            <h3>Verified outcomes</h3>
+            <p>Server data and client UI state are checked independently before finishing.</p>
+          </article>
+          <article>
+            <History size={16} />
+            <h3>Safe recovery &amp; audit</h3>
+            <p>Transient interruptions retry safely while objectives and mutations persist in Activity.</p>
+          </article>
         </div>
       </Reveal>
 

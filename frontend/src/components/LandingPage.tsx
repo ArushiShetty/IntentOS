@@ -384,7 +384,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           <a className="showcase-link" href="#how">Trace the intent engine <ArrowRight size={15} aria-hidden="true" /></a>
         </div>
         <figure className="showcase-preview">
-          <figcaption>Illustrative workflow ? Payment investigation</figcaption>
+          <figcaption>Illustrative workflow &middot; Payment investigation</figcaption>
           <blockquote>Find why PAY-SYN-1001 failed.</blockquote>
           <div className="showcase-compare">
             <div>

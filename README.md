@@ -29,7 +29,7 @@ Open [Sign in](https://intentos-snh26.vercel.app/login) in a fresh browser sessi
 
 ## Local setup
 
-From the canonical checkout at `C:\intentos\IntentOS`, use Python 3.11 and Node.js with npm. Copy the environment templates to `backend/.env` and `frontend/.env` only if you need overrides. For the local SQLite and dev-auth mode, leave the Supabase keys blank. Set `VITE_API_URL=http://localhost:8000` and leave the frontend Supabase values blank. Keep private environment files out of Git. Apply Supabase migrations 001?006 in order only when provisioning a fresh hosted database.
+From the canonical checkout at `C:\intentos\IntentOS`, use Python 3.11 and Node.js with npm. Copy the environment templates to `backend/.env` and `frontend/.env` only if you need overrides. For the local SQLite and dev-auth mode, leave the Supabase keys blank. Set `VITE_API_URL=http://localhost:8000` and leave the frontend Supabase values blank. Keep private environment files out of Git. Apply Supabase migrations 001 through 006 in order only when provisioning a fresh hosted database.
 
 ```powershell
 # Terminal 1

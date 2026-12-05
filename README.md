@@ -5,9 +5,9 @@
 IntentOS is an intent-driven workspace for **SpectoV National Hackathon 2026 (SNH-WD-05)**. Users describe a goal in the Intent Console. IntentOS turns it into a permitted workflow, executes the server and UI actions, verifies the result, and records the run in Activity. The demo uses synthetic records.
 
 - [Open IntentOS](https://intentos-snh26.vercel.app)
-- [Backend health](https://intentos-snh26-api.onrender.com/health)
+- [Oregon backend health](https://intentos-snh26-api-oregon.onrender.com/health)
 - [Deployed frontend source](https://github.com/ArushiShetty/IntentOS/commit/a4d952ee01ae3cbaebb1da12236aa1cce3d1274e)
-- [Deployed backend source](https://github.com/ArushiShetty/IntentOS/commit/4ea163112657b05026cdffecf38acd73c7dab657)
+- [Deployed backend source](https://github.com/ArushiShetty/IntentOS/commit/c88c0e2b90c4184df2530ef154454038654b3a39)
 
 ## Evaluator access
 
@@ -75,12 +75,12 @@ npm run dev
 
 ## Validation and benchmarks
 
-- The validated release passed **125 backend tests**, TypeScript, the production build and Chromium acceptance. Backend coverage was **76% combined**, **97% planner** and **91% executor**. Hosted smoke tests verified role and workspace isolation, approval cancellation, persisted resolution and scoped audit visibility. The final production checks also covered desktop, tablet and mobile routing, session restoration, exact approval preview and cancellation, CSV contents and a payment plan that went from five steps to zero with reusable view state. [Test report and reproduction commands](TEST_REPORT.md) ? [Final production acceptance](TEST_REPORT.md#checkpoint-17-production-acceptance)
+- The validated release passed **125 backend tests**, TypeScript, the production build and Chromium acceptance. Backend coverage was **76% combined**, **97% planner** and **91% executor**. Hosted smoke tests verified role and workspace isolation, approval cancellation, persisted resolution and scoped audit visibility. The final production checks also covered desktop, tablet and mobile routing, session restoration, exact approval preview and cancellation, CSV contents and a payment plan that went from five steps to zero with reusable view state. [Test report and reproduction commands](TEST_REPORT.md) ? [Final production acceptance](TEST_REPORT.md#oregon-production-recovery)
 - The local SQLite benchmark measured 1K, 10K and 100K synthetic transactions with three warmups and 20 samples per operation. All 420 measured samples passed. Median and nearest-rank p95 are reported per operation. A separate CPU-only run measured planner performance through 4,028 actions. The SQLite results describe local behavior. Hosted PostgreSQL query plans and scale timings remain unverified. [Methodology and results](docs/SCALE_BENCHMARK_RESULTS.md) ? [Raw results](docs/SCALE_BENCHMARK_RESULTS.csv)
 
 ## Hosting and known limitations
 
-Vercel Hobby serves the frontend. Render Free runs the backend and may sleep after inactivity, so allow the first request to warm up before a demo. Gemini rejects the Render-hosted requests with HTTP 400 for the request location. Two broad card-charge paraphrases returned an unsupported result through the safe deterministic fallback. The explicit command `Show me all the failed payments.` continued to work through the deterministic parser. Local Gemini verification is recorded separately in the test report. Use the exact supported objectives in the evaluator guide. The submission owner confirmed the designated operator signed in from incognito. The GitHub repository is private. Share repository access with evaluators separately from the demo account.
+Vercel Hobby serves the frontend and Render Free in Oregon serves the API. The backend may sleep after inactivity, so allow the first request to warm up before a demo. Production verified five unfamiliar read-only objectives through Gemini and confirmed Gemini interpretation in the live browser. Deterministic interpretation remains available. Support workflow receipts count up to 50 fetched tickets and can understate the full matching total. The submission owner confirmed the designated operator signed in from incognito. Share evaluator credentials privately.
 
 ## AI assistance
 

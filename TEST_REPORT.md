@@ -88,7 +88,7 @@ python -m scripts.smoke_live_isolated --env-file 'C:/path/to/authorized.env' --a
 ```
 
 
-## Checkpoint 17 production acceptance
+## Historical Checkpoint 17 production acceptance
 
 | Check | Result |
 | --- | --- |
@@ -101,4 +101,29 @@ python -m scripts.smoke_live_isolated --env-file 'C:/path/to/authorized.env' --a
 
 Read-only checks also confirmed that the shared evaluator workspace has the linked ticket for PAY-SYN-1001, at least three eligible laptops, and prior-month report rows. Eligibility for the rolling seven-day approval example changes with time.
 
-Render?s hosted Gemini location restriction remains documented. Two broad paraphrases safely returned unsupported through fallback. The exact failed-payments objective succeeded through the deterministic parser. No hosted Gemini success is asserted.
+During Checkpoint 17, the Singapore backend returned a Gemini location error. Two broad paraphrases returned unsupported through fallback, and the exact failed-payments objective succeeded through the deterministic parser. The later Oregon recovery is recorded below.
+
+
+### Historical Singapore Gemini investigation
+
+- At the time of investigation, Render Free production ran in Singapore. Sanitized application logs contain four instances of `error_type=ClientError http_status=400 category=provider_location_rejected`. The production health endpoint still reports operational Supabase JWT authentication.
+- [Google?s supported regions](https://ai.google.dev/gemini-api/docs/available-regions) include Singapore, the United States, and Germany. A supported Render region alone does not show that Google accepted the request?s origin. [Render documents shared outbound address ranges by region](https://render.com/docs/outbound-ip-addresses). The observed logs do not establish an egress geolocation or classification error.
+- The canonical local checkout ran five previously untested synthetic phrases with the existing Gemini configuration against Google. All bypassed the deterministic fast path and returned `parser_source=gemini`, the expected read-only objective, and no write intent or clarification. Three classified as failed-payment filters, one as open support cases, and one as a prior-month report. The probe used an in-memory repository and never executed an objective.
+- [Render requires a new service to change regions](https://render.com/docs/regions). An independently deployed Free Oregon probe ran the unchanged IntentOS interpreter with `gemini-2.5-flash` on Render?s ordinary egress. It reported `parser_source=gemini` for all five phrases, with expected objectives and `write_intent=false`. The probe had an in-memory repository, a health-only HTTP server, and no production database access or production credentials other than the authorized Gemini key in its private secret store. The temporary service and secret were removed after verification.
+- The checks were ?Which card charges came back unsuccessful??, ?I would like to see the unsuccessful card charges, please.?, ?Could you pull up the card charges that did not go through??, ?Which customer support cases are still unresolved??, and ?I would like a summary of the prior calendar month.? The focused intent and authorization test run passed **87 tests**.
+- Oregon is a verified alternative for Gemini interpretation. This probe did not validate a replacement deployed API or confirm the cause of Google?s Singapore rejection. A production cutover requires a replacement service with secure staging and a separate end-to-end check before switching the frontend?s API origin.
+- The investigation left Singapore serving production. Runtime code, authorization, approval safeguards and hosted data were unchanged.
+
+
+## Oregon production recovery
+
+- [IntentOS](https://intentos-snh26.vercel.app) uses the [Oregon API](https://intentos-snh26-api-oregon.onrender.com/health). Render Free serves deployment `dep-dca8ornlk1mc739ed59g` from `c88c0e2b90c4184df2530ef154454038654b3a39`; its application code matches the validated backend. Vercel serves deployment `dpl_oyksihw4rsPKoB9vQYT8xQ8kF5X2` from the unchanged frontend source `a4d952ee01ae3cbaebb1da12236aa1cce3d1274e`.
+- The frozen frontend passed TypeScript and its production build. The production-only Vercel `VITE_API_URL` points to Oregon. The production environment and browser bundle were checked for backend-only credentials.
+- Before public cutover, the same pinned Oregon backend passed production health and authenticated deterministic fallback with Gemini temporarily disabled. The unfamiliar probe used the deterministic fallback, returned unsupported safely, and had no write intent. Gemini was then restored and all five unfamiliar phrases returned `parser_source=gemini`, the expected objectives and filters, and no write intent. All five were verified again after the cutover.
+- Before and after cutover, the checks passed sign-in and session restoration, protected routes, role and workspace isolation, payment highlighting and uninterrupted follow-up typing, linked tickets, equivalent 5-to-0 plans and costs, product comparison, monthly report and CSV, exact approval and cancellation, operator persistence, viewer denial, and scoped audit visibility. The public browser also executed a genuine Gemini interpretation after cutover. Disposable fixtures were cleaned up.
+- Render?s existing Singapore backend at `dep-dca76ch7lnhs73aihnfg` and Vercel deployment `dpl_2qWqP5XUcw8btUEm9tGigGhK8Pyq` remain available for rollback. Rollback restores the production `VITE_API_URL` to the Singapore backend and reassigns the public alias to the prior deployment. The alias was assigned directly after Vercel?s automatic assignment left it on Singapore.
+
+
+## Read-only ticket count verification
+
+An exact count of synthetic evaluator tickets returned **198 matching tickets** for the default queue and **133 matching open tickets**. The released `fetch_tickets` workflow returned 50 rows for each objective, and the inspector receipt labels that fetched row count as the number matching the filter. The Support view itself labels its count as page rows. The read-only check used hosted GET requests without adding workflow runs or changing evaluator data.

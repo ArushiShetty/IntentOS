@@ -1,5 +1,9 @@
 # IntentOS Evaluator, Synthetic Demo & Auth Onboarding Guide
 
+[Open the live application](https://intentos-snh26.vercel.app) ? [Check Oregon API health](https://intentos-snh26-api-oregon.onrender.com/health) ? [Production verification](../TEST_REPORT.md#oregon-production-recovery)
+
+The Oregon production API passed five unfamiliar read-only Gemini objectives. To show a live Gemini example, enter `Which card charges came back unsuccessful?` in Intent Studio. This opens filtered failed payments. The demo workflow below also uses deterministic interpretation for supported commands.
+
 ## 1. Organization Authentication & Workspace Provisioning Policy
 IntentOS uses **Supabase Auth** (`PyJWT` local JWKS validation in `backend/app/auth.py`) paired with server-side PostgreSQL `memberships` enforcement (`workspace_id`, `role`).
 
@@ -34,6 +38,8 @@ Use the operator for steps 1?5 and a separate viewer session for step 6. Open th
 | 4 | `Compare three laptops under INR 80,000.` | Show the three selected products and the comparison view. Then run `Prepare a report using last month's data.` and export the CSV. The date range moves with the calendar. |
 | 5 | `Create support tickets for failed payments without tickets in the last 7 days.` | Review the exact scope and select **Cancel**. Eligibility changes as records age or get ticketed. A zero-result preview requires no write; the nonempty cancel path was verified with disposable fixtures. |
 | 6 | `Create support tickets for failed payments without tickets in the last 7 days.` | Sign in as the viewer and show the read-only denial. |
+
+Support lists are paginated at 50 rows. The workflow receipt uses its fetched row count, so it can understate the matching total. Demo the Support filter and pagination without using the receipt as an exact count.
 
 ### Technical walkthrough
 

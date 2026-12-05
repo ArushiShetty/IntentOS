@@ -86,3 +86,19 @@ Set-Location backend
 python -m scripts.smoke_live_readonly --env-file 'C:/path/to/authorized.env'
 python -m scripts.smoke_live_isolated --env-file 'C:/path/to/authorized.env' --allow-isolated-writes
 ```
+
+
+## Checkpoint 17 production acceptance
+
+| Check | Result |
+| --- | --- |
+| Vercel | Production deployment `dpl_2qWqP5XUcw8btUEm9tGigGhK8Pyq` served frontend source `a4d952ee01ae3cbaebb1da12236aa1cce3d1274e`. Its public index matched the validated artifact. The preceding deployment was `dpl_AboS8Nhj1XgpfPWCQLSwv4X19yzv`. |
+| Render | Deployment `dep-dca76ch7lnhs73aihnfg` remained live at backend source `4ea163112657b05026cdffecf38acd73c7dab657`. Health confirmed production Supabase authentication. CORS allowed the Vercel origin and denied an unrelated origin. |
+| Authentication and browser | Public landing, protected deep links, sign-in, session restoration, desktop and mobile views, and browser error checks passed. The owner separately confirmed the designated operator signed in through an incognito window. |
+| Interaction and planning | A deployed payment investigation opened and highlighted its exact destination. Typing a follow-up kept composer focus without another scroll or route change. The contextual objective opened the linked ticket. With the identical payment objective, hosted planning returned 5 steps and cost 5 from Overview and 0 additional steps and cost 0 with the detail open. |
+| Business workflows | Three-product comparison, prior-month report and CSV contents, operator approval preview and cancellation, authorized persistence, duplicate-write rejection, and viewer denial passed. Disposable workspaces and accounts were removed after checking scoped audit persistence and direct Supabase row-level isolation. |
+| Local regression | TypeScript, Vite build and both affected Playwright suites passed. Browser coverage included touch and reduced motion at 320, 390 and 768px. Backend runtime code stayed fixed and the existing backend coverage and scale benchmarks were carried forward. |
+
+Read-only checks also confirmed that the shared evaluator workspace has the linked ticket for PAY-SYN-1001, at least three eligible laptops, and prior-month report rows. Eligibility for the rolling seven-day approval example changes with time.
+
+Render?s hosted Gemini location restriction remains documented. Two broad paraphrases safely returned unsupported through fallback. The exact failed-payments objective succeeded through the deterministic parser. No hosted Gemini success is asserted.

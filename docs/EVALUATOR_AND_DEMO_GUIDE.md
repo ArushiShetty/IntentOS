@@ -22,23 +22,29 @@ Store evaluator passwords out-of-band during submission; never commit passwords 
 
 ---
 
-## 3. Canonical Demonstration Objectives & Reference Data
-Use **100% synthetic** records (`PAY-SYN-*`, `CAT-SYN-*`, `Synthetic*`):
+## 3. Five-minute evaluator demo
 
-| Scenario | Recommended Input / Objective | Expected Outcome |
+Use the operator for steps 1?5 and a separate viewer session for step 6. Open the workflow inspector when comparing planner results. Only cancel write previews in the shared evaluator workspace.
+
+| Step | Exact objective | What to show |
 | --- | --- | --- |
-| **Known failed payment** | `Find why PAY-SYN-1001 failed.` | Navigates to `/app/transactions`, syncs exact-match table row + opens failure detail (`Gateway timeout`). |
-| **Context optimization (0 extra steps)** | *(While `PAY-SYN-1001` detail is open)* `Why did this fail?` | Skips navigation & lookup (`0 extra steps`) using verified entity context. |
-| **Existing linked ticket** | `Show me the ticket for PAY-SYN-1001.` | Resolves linked ticket, navigates to `/app/tickets`, opens ticket detail drawer. |
-| **Payment without a ticket** | `Find why PAY-SYN-1005 failed.` *(or latest unticketed failed payment)* | Opens failed payment detail offering `Create support ticket` (operator/admin only). |
-| **Product comparison** | `Compare three laptops under ₹80,000.` | Applies Laptop category + ₹80k max budget filter, selects 3 laptops, opens comparison table. |
-| **Monthly report + CSV** | `Prepare a report using last month's data.` | Opens `/app/reports` for previous calendar month (`2026-11-01` to `2026-11-30`), matching CSV row count. |
-| **Batch approval gate** | `Create support tickets for failed payments without tickets in the last 7 days.` | Computes exact eligible scope (`Failed - Already ticketed = Eligible`), waits for explicit confirmation. |
-| **Permission denial** | *(Signed in as `viewer@intentos.local`)* Batch ticket creation above | Blocked before execution (`Permission denied` / read-only enforcement). |
-| **Activity & attribution** | `Show my activity today.` / *(Admin)* `Show activity performed by Priya Nair.` | Opens `/app/history`, filters server-side with original actor attribution intact. |
-| **Failure & safe recovery** | Transient backend fault on read-only workflow → click `Retry safely` | Surfacing recoverable error without false completion; retries cleanly into verified destination. |
+| 1 | `Find why PAY-SYN-1001 failed.` | Start from Overview with no payment selected. Payments opens the highlighted record and shows the gateway-timeout diagnosis. |
+| 2 | `Find why PAY-SYN-1001 failed.` | Run the identical objective while that payment detail is still open. The validated comparison is 5 planned actions at cost 5 from Overview and 0 additional actions at cost 0 with reusable state. |
+| 3 | `Show its related support ticket.` | With the payment reference chip present, type the follow-up and open its linked ticket. |
+| 4 | `Compare three laptops under INR 80,000.` | Show the three selected products and the comparison view. Then run `Prepare a report using last month's data.` and export the CSV. The date range moves with the calendar. |
+| 5 | `Create support tickets for failed payments without tickets in the last 7 days.` | Review the exact scope and select **Cancel**. Eligibility changes as records age or get ticketed. A zero-result preview requires no write; the nonempty cancel path was verified with disposable fixtures. |
+| 6 | `Create support tickets for failed payments without tickets in the last 7 days.` | Sign in as the viewer and show the read-only denial. |
 
----
+### Technical walkthrough
+
+| Code | What to show |
+| --- | --- |
+| [intent.py](../backend/app/intent.py) | `interpret_intent` and `IntentContextInput` separate objective references from application state. |
+| [main.py](../backend/app/main.py) | `plan_run`, `approve_and_execute_run`, and `cancel_run` enforce the stored plan and approval scope. |
+| [registry.py](../backend/app/registry.py) and [planner.py](../backend/app/planner.py) | `ACTION_SPECS`, `SERVICE_REGISTRY`, and `plan_with_diagnostics` show how action facts, permissions and costs produce a plan. |
+| [executor.py](../backend/app/executor.py) and [auth.py](../backend/app/auth.py) | `execute_run`, `acknowledge_ui_actions`, and `authenticate_request` cover execution, verification, and workspace access. |
+| [uiDispatcher.ts](../frontend/src/uiDispatcher.ts) and [destinationFocus.ts](../frontend/src/lib/destinationFocus.ts) | `dispatchUiActions` and `scheduleDestinationFocus` show allowlisted UI updates, acknowledgement and one-time destination focus. |
+| [test_extensibility.py](../backend/tests/test_extensibility.py) | The isolated inventory fixture exercises an adapter with the same planner. |
 
 ## 4. Safe Synthetic Reset / Benchmark Reseed Procedure
 1. **Isolated Local Demo Reset (SQLite):**

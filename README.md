@@ -4,7 +4,8 @@ IntentOS is an intent-driven workspace for **SpectoV National Hackathon 2026 (SN
 
 - [Open IntentOS](https://intentos-snh26.vercel.app)
 - [Backend health](https://intentos-snh26-api.onrender.com/health)
-- [Deployed source commit](https://github.com/ArushiShetty/IntentOS/commit/4ea163112657b05026cdffecf38acd73c7dab657)
+- [Deployed frontend source](https://github.com/ArushiShetty/IntentOS/commit/a4d952ee01ae3cbaebb1da12236aa1cce3d1274e)
+- [Deployed backend source](https://github.com/ArushiShetty/IntentOS/commit/4ea163112657b05026cdffecf38acd73c7dab657)
 
 ## Evaluator access
 

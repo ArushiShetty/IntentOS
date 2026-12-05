@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Literal
+from uuid import UUID
 
 from google import genai
 from google.genai import types
@@ -97,6 +98,12 @@ def specific_calendar_month_bounds(year: int, month: int) -> tuple[str, str, str
     return first_month.isoformat(), first_next.isoformat(), label
 
 
+class ObjectiveReference(BaseModel):
+    kind: Literal['payment', 'ticket']
+    record_id: UUID
+    observed_at: datetime
+
+
 class IntentContextInput(BaseModel):
     current_view: str = 'overview'
     transaction_id: str | None = None
@@ -109,6 +116,29 @@ class IntentContextInput(BaseModel):
     active_filters: dict[str, Any] = Field(default_factory=dict)
     last_created_ticket_ids: list[str] = Field(default_factory=list)
     selected_ticket_id: str | None = None
+    # None preserves callers that predate the explicit reference channel.
+    use_objective_reference: bool | None = None
+    objective_reference: ObjectiveReference | None = None
+
+
+def _parsing_context(context: IntentContextInput) -> IntentContextInput:
+    if context.use_objective_reference is None:
+        return context
+    # These values are for language resolution only. The planner receives the original state.
+    updates: dict[str, Any] = {
+        'transaction_id': None,
+        'transaction_reference': None,
+        'selected_ticket_id': None,
+    }
+    if not context.use_objective_reference:
+        updates.update(product_ids=[], last_created_ticket_ids=[], active_filters={}, report_date_from=None, report_date_to=None)
+    reference = context.objective_reference
+    if context.use_objective_reference and reference and reference.observed_at.tzinfo is not None:
+        age = (datetime.now(timezone.utc) - reference.observed_at).total_seconds()
+        if -5 <= age <= 900:
+            key = 'transaction_id' if reference.kind == 'payment' else 'selected_ticket_id'
+            updates[key] = str(reference.record_id)
+    return context.model_copy(update=updates)
 
 
 class GeminiIntentExtraction(BaseModel):
@@ -181,6 +211,7 @@ class StructuredIntent(BaseModel):
     model_id: str | None = None
 
 
+_UUID_PATTERN = re.compile(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', re.IGNORECASE)
 _REF_PATTERN = re.compile(r'\b([A-Z]{2,8}-[A-Z0-9]{2,12}-\d+)\b', re.IGNORECASE)
 _DAYS_PATTERN = re.compile(r'\b(\d{1,3}|seven)\s*days?\b', re.IGNORECASE)
 _PRICE_PATTERN = re.compile(r'(?:under|below|less than|<=?)\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?(?:/-)?', re.IGNORECASE)
@@ -574,6 +605,7 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
         and 'have a support ticket' not in lower
         and (
             'linked' in lower
+            or 'related' in lower
             or 'associated' in lower
             or (
                 bool(ref_match)
@@ -799,6 +831,7 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
         'why did this payment fail',
         'why did this payment failed',
         'why did this fail',
+        'why did it fail',
         'what happened to this payment',
     ):
         return {
@@ -946,6 +979,7 @@ def interpret_intent(
             clarification_question='Intent text is too long (maximum 1000 characters). Please shorten your request.',
         )
 
+    context = _parsing_context(context)
     fast = _fast_path_parse(cleaned, context)
     model_id: str | None = None
     parser_source: Literal['deterministic_fast_path', 'gemini', 'deterministic_fallback']
@@ -1008,83 +1042,82 @@ def interpret_intent(
     # --- Entity & date normalization (scoped strictly to target service) ---
     obj = candidate['objective']
 
-    if obj in ('investigate_payment', 'open_linked_ticket'):
-        from_tk_id = candidate.pop('from_ticket_id', None)
-        explicit_ref_match = _REF_PATTERN.search(cleaned)
-        explicit_ref = explicit_ref_match.group(1).upper() if explicit_ref_match else None
-        tx_row = None
-        if from_tk_id or ('this ticket' in cleaned.lower() or 'selected ticket' in cleaned.lower()):
-            tk_id = from_tk_id or context.selected_ticket_id
-            if not tk_id:
-                candidate['clarification_needed'] = True
-                candidate['clarification_type'] = 'general'
-                candidate['clarification_question'] = 'Which support ticket should I inspect? Select a ticket in Support first.'
-                candidate['transaction_id'] = None
-                candidate['transaction_reference'] = None
-                tx_id = None
-                tx_ref = None
-            else:
-                tk_row = repo.get_ticket(workspace_id, tk_id)
-                if tk_row:
-                    tx_row = repo.get_transaction(workspace_id, tk_row['transaction_id'])
-                tx_id = tx_row['id'] if tx_row else None
-                tx_ref = tx_row['reference'] if tx_row else None
-        elif explicit_ref:
-            tx_id = None
-            tx_ref = explicit_ref
-        else:
-            tx_id = candidate.get('transaction_id') or context.transaction_id
-            tx_ref = candidate.get('transaction_reference') or context.transaction_reference
-        if tx_row is None:
-            if tx_id:
-                tx_row = repo.get_transaction(workspace_id, tx_id)
-            elif tx_ref:
-                tx_row = repo.get_transaction_by_reference(workspace_id, tx_ref)
-
-        if tx_row is None:
-            candidate['clarification_needed'] = True
-            if not candidate.get('clarification_question'):
-                candidate['clarification_type'] = 'transaction'
-                candidate['clarification_question'] = (
-                    'That payment reference was not found in your authorized workspace. '
-                    'Select a payment in Payments or include a valid reference (e.g. PAY-SYN-1001).'
-                    if (tx_id or tx_ref)
-                    else 'Which payment should I inspect? Select one in Payments or include a reference like PAY-SYN-1001.'
-                )
-            else:
-                candidate['clarification_type'] = candidate.get('clarification_type') or 'general'
-            candidate['transaction_id'] = None
-            candidate['transaction_reference'] = None
-        else:
-            candidate['transaction_id'] = tx_row['id']
-            candidate['transaction_reference'] = tx_row['reference']
-            candidate['clarification_needed'] = False
-            candidate['clarification_type'] = None
-            candidate['clarification_question'] = None
-    elif obj == 'triage_failed_payments':
-        explicit_ref_match = _REF_PATTERN.search(cleaned)
-        ref_code = (
-            explicit_ref_match.group(1).upper()
-            if explicit_ref_match
-            else candidate.get('transaction_reference')
+    explicit_refs = {value.upper() for value in _REF_PATTERN.findall(cleaned)}
+    explicit_ids = {value.lower() for value in _UUID_PATTERN.findall(cleaned)}
+    if obj in ('investigate_payment', 'open_linked_ticket', 'triage_failed_payments', 'resolve_ticket') and len(explicit_refs) + len(explicit_ids) > 1:
+        return StructuredIntent(
+            raw_text=cleaned, objective=obj, target_service=candidate['target_service'],
+            parser_source=parser_source, clarification_needed=True, clarification_type='general',
+            clarification_question='Which single record should I use? Provide one payment reference or ticket ID.',
         )
-        tx_id = candidate.get('transaction_id')
-        if (candidate.get('filters') or {}).get('single_target') and not tx_id and not ref_code:
-            candidate['clarification_needed'] = True
-            candidate['clarification_type'] = 'transaction'
-            candidate['clarification_question'] = 'Which payment should I create a ticket for? Select a payment or provide a reference.'
-        candidate['transaction_id'] = tx_id
-        candidate['transaction_reference'] = ref_code
+    explicit_ref = next(iter(explicit_refs), None)
+    explicit_id = next(iter(explicit_ids), None)
+
+    if obj in ('investigate_payment', 'open_linked_ticket'):
+        from_ticket = candidate.pop('from_ticket_id', None)
+        tx_row = None
+        if explicit_ref:
+            tx_row = repo.get_transaction_by_reference(workspace_id, explicit_ref)
+        elif explicit_id:
+            if re.search(r'ticket\s+(?:id\s+)?#?' + re.escape(explicit_id), cleaned, re.IGNORECASE):
+                ticket = repo.get_ticket(workspace_id, explicit_id)
+                tx_row = repo.get_transaction(workspace_id, ticket['transaction_id']) if ticket else None
+            else:
+                tx_row = repo.get_transaction(workspace_id, explicit_id)
+        elif from_ticket or 'this ticket' in cleaned.lower() or 'selected ticket' in cleaned.lower():
+            ticket_id = from_ticket or context.selected_ticket_id
+            ticket = repo.get_ticket(workspace_id, ticket_id) if ticket_id else None
+            tx_row = repo.get_transaction(workspace_id, ticket['transaction_id']) if ticket else None
+        elif context.transaction_id:
+            tx_row = repo.get_transaction(workspace_id, context.transaction_id)
+        elif context.transaction_reference:
+            tx_row = repo.get_transaction_by_reference(workspace_id, context.transaction_reference)
+
+        candidate.update(
+            transaction_id=tx_row['id'] if tx_row else None,
+            transaction_reference=tx_row['reference'] if tx_row else None,
+            clarification_needed=tx_row is None,
+            clarification_type=None if tx_row else 'transaction',
+            clarification_question=None if tx_row else (
+                'Select an available payment or enter its reference (e.g. PAY-SYN-1001). '
+                'The referenced payment could not be identified in your authorized workspace.'
+            ),
+        )
+    elif obj == 'triage_failed_payments':
+        filters = dict(candidate.get('filters') or {})
+        if explicit_ref or explicit_id or filters.get('single_target'):
+            if explicit_ref:
+                transaction = repo.get_transaction_by_reference(workspace_id, explicit_ref)
+            elif explicit_id or context.transaction_id:
+                transaction = repo.get_transaction(workspace_id, explicit_id or context.transaction_id)
+            else:
+                transaction = repo.get_transaction_by_reference(workspace_id, context.transaction_reference) if context.transaction_reference else None
+            if transaction:
+                candidate['transaction_id'] = transaction['id']
+                candidate['transaction_reference'] = transaction['reference']
+                filters.update(single_target=True, transaction_reference=transaction['reference'])
+            else:
+                candidate['clarification_needed'] = True
+                candidate['clarification_type'] = 'transaction'
+                candidate['clarification_question'] = 'Which payment should I create a ticket for? Select an available payment or provide a valid reference.'
+            candidate['filters'] = filters
     elif obj == 'resolve_ticket':
-        tk_id = (candidate.get('filters') or {}).get('ticket_id') or context.selected_ticket_id
-        if not tk_id:
-            candidate['clarification_needed'] = True
-            candidate['clarification_type'] = 'general'
-            candidate['clarification_question'] = 'Which support ticket should I resolve? Select a ticket in Support first.'
+        if explicit_ref:
+            transaction = repo.get_transaction_by_reference(workspace_id, explicit_ref)
+            ticket = repo.get_ticket_by_transaction(workspace_id, transaction['id']) if transaction else None
         else:
-            candidate['filters'] = {'ticket_id': tk_id}
-        candidate['transaction_id'] = None
-        candidate['transaction_reference'] = None
+            ticket_id = explicit_id or context.selected_ticket_id
+            ticket = repo.get_ticket(workspace_id, ticket_id) if ticket_id else None
+        candidate.update(
+            transaction_id=None,
+            transaction_reference=None,
+            filters={'ticket_id': ticket['id']} if ticket else {},
+            clarification_needed=ticket is None,
+            clarification_type=None if ticket else 'general',
+            clarification_question=None if ticket else (
+                'Which support ticket should I resolve? Select an available ticket or provide its ID or payment reference.'
+            ),
+        )
     else:
         # Never leak selected payment context into non-payment objectives
         candidate['transaction_id'] = None
@@ -1095,6 +1128,11 @@ def interpret_intent(
 
     if obj == 'monthly_report':
         filters = dict(candidate.get('filters') or {})
+        if 'export this report' in cleaned.lower() and not (context.report_date_from and context.report_date_to):
+            candidate['clarification_needed'] = True
+            candidate['clarification_type'] = 'general'
+            candidate['clarification_question'] = 'Which report should I export? Open a report and enable context, or provide a month.'
+
         if filters.get('period') != 'custom_month':
             explicit_month_year = _extract_month_year_from_text(cleaned)
             if explicit_month_year:

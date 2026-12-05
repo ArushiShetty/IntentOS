@@ -295,15 +295,20 @@ class SupabaseRepository:
             ][:limit]
         return rows
 
-    def update_ticket_status(self, workspace_id: str, ticket_id: str, status: str) -> dict[str, Any] | None:
+    def update_ticket_status(
+        self, workspace_id: str, ticket_id: str, status: str, *, expected_status: str | None = None
+    ) -> dict[str, Any] | None:
+        params = [
+            ('workspace_id', f'eq.{workspace_id}'),
+            ('id', f'eq.{ticket_id}'),
+            ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
+        ]
+        if expected_status is not None:
+            params.append(('status', f'eq.{expected_status}'))
         resp = self._request(
             'PATCH',
             '/tickets',
-            params=[
-                ('workspace_id', f'eq.{workspace_id}'),
-                ('id', f'eq.{ticket_id}'),
-                ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
-            ],
+            params=params,
             json_body={'status': status},
             extra_headers={'Prefer': 'return=representation'},
         )
@@ -604,16 +609,24 @@ class SupabaseRepository:
         rows = resp.json()
         return rows[0] if rows else None
 
-    def finish_run(self, workspace_id: str, run_id: str, status: str, result: dict[str, Any]) -> dict[str, Any]:
+    def finish_run(
+        self, workspace_id: str, run_id: str, status: str, result: dict[str, Any], *, expected_status: str | None = None
+    ) -> dict[str, Any] | None:
+        params = [('workspace_id', f'eq.{workspace_id}'), ('id', f'eq.{run_id}')]
+        if expected_status is not None:
+            params.append(('status', f'eq.{expected_status}'))
         resp = self._request(
             'PATCH',
             '/runs',
-            params=[('workspace_id', f'eq.{workspace_id}'), ('id', f'eq.{run_id}')],
+            params=params,
             json_body={'status': status, 'result': result},
             extra_headers={'Prefer': 'return=representation'},
         )
         resp.raise_for_status()
-        return self._enrich_run_actor(resp.json()[0])
+        rows = resp.json()
+        if expected_status is not None and not rows:
+            return None
+        return self._enrich_run_actor(rows[0])
 
     def get_monthly_report_summary(self, workspace_id: str, from_iso: str, to_iso: str) -> dict[str, Any]:
         resp = self._request(

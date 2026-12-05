@@ -677,14 +677,18 @@ class Repository:
         finally:
             self._close(conn)
 
-    def update_ticket_status(self, workspace_id: str, ticket_id: str, status: str) -> dict[str, Any] | None:
+    def update_ticket_status(
+        self, workspace_id: str, ticket_id: str, status: str, *, expected_status: str | None = None
+    ) -> dict[str, Any] | None:
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute(
-                    'UPDATE tickets SET status = ? WHERE workspace_id = ? AND id = ?',
-                    (status, workspace_id, ticket_id),
-                )
+                query = 'UPDATE tickets SET status = ? WHERE workspace_id = ? AND id = ?'
+                params = (status, workspace_id, ticket_id)
+                if expected_status is not None:
+                    query += ' AND status = ?'
+                    params += (expected_status,)
+                cur = conn.execute(query, params)
                 conn.commit()
                 if cur.rowcount == 0:
                     return None
@@ -967,18 +971,20 @@ class Repository:
         finally:
             self._close(conn)
 
-    def finish_run(self, workspace_id: str, run_id: str, status: str, result: dict[str, Any]) -> dict[str, Any]:
+    def finish_run(
+        self, workspace_id: str, run_id: str, status: str, result: dict[str, Any], *, expected_status: str | None = None
+    ) -> dict[str, Any] | None:
         conn = self._connect()
         try:
-            conn.execute(
-                """
-                UPDATE runs
-                SET status = ?, result_json = ?
-                WHERE workspace_id = ? AND id = ?
-                """,
-                (status, json.dumps(result), workspace_id, run_id),
-            )
+            query = 'UPDATE runs SET status = ?, result_json = ? WHERE workspace_id = ? AND id = ?'
+            params = (status, json.dumps(result), workspace_id, run_id)
+            if expected_status is not None:
+                query += ' AND status = ?'
+                params += (expected_status,)
+            updated = conn.execute(query, params)
             conn.commit()
+            if expected_status is not None and updated.rowcount == 0:
+                return None
             run = self.get_run(workspace_id, run_id)
             assert run is not None
             return run

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from app.planner import plan_with_diagnostics
-from app.registry import ActionSpec, SERVICE_REGISTRY, ServiceDefinition
+from app.registry import ACTION_SPECS, ActionSpec, SERVICE_REGISTRY, ServiceDefinition
 
 
 def test_builtin_service_registry_covers_four_services() -> None:
@@ -122,6 +122,7 @@ def test_isolated_inventory_adapter_end_to_end() -> None:
             'fetch_inventory_items',
             'apply_inventory_stock_filter',
             'restock_inventory_item',
+            'verify_inventory_restock',
         ),
         description='Warehouse SKU stock inspection and replenishment workflow.',
     )
@@ -165,7 +166,23 @@ def test_isolated_inventory_adapter_end_to_end() -> None:
             requires_approval=True,
             verification='replenishment order persisted',
         ),
+        ActionSpec(
+            name='verify_inventory_restock',
+            label='Verify the scoped replenishment order',
+            action_type='data',
+            requires=frozenset({'inventory_restock_ordered'}),
+            adds=frozenset({'inventory_restock_verified'}),
+            roles=frozenset({'admin', 'operator'}),
+            cost=1,
+            verification='Read back each persisted order and compare SKU and quantity',
+        ),
     ]
+    # Install the fixture next to the real registry, leaving the deployed registry untouched.
+    services = {**SERVICE_REGISTRY, inventory_service.service_id: inventory_service}
+    registered_specs = {spec.name: spec for spec in [*ACTION_SPECS, *inventory_actions]}
+    assert 'inventory' in services and 'inventory' not in SERVICE_REGISTRY
+    assert set(services['inventory'].action_names) == {spec.name for spec in inventory_actions}
+
 
     # Minimal isolated inventory test fixture repository & state store
     inventory_fixture = [
@@ -180,7 +197,7 @@ def test_isolated_inventory_adapter_end_to_end() -> None:
     assert 'inventory' in objective_text.lower() and '10' in objective_text
     max_stock_exclusive = 10
 
-    planner_actions = [spec.to_planner_action() for spec in inventory_actions]
+    planner_actions = [spec.to_planner_action() for spec in registered_specs.values()]
     steps, cost, explored = plan_with_diagnostics(
         initial=frozenset(),
         goal=frozenset({'inventory_filtered'}),
@@ -237,7 +254,7 @@ def test_isolated_inventory_adapter_end_to_end() -> None:
 
     viewer_write, _, _ = plan_with_diagnostics(
         initial=frozenset({'inventory_filtered'}),
-        goal=frozenset({'inventory_restock_ordered'}),
+        goal=frozenset({'inventory_restock_verified'}),
         actions=planner_actions,
         role='viewer',
     )
@@ -245,8 +262,33 @@ def test_isolated_inventory_adapter_end_to_end() -> None:
 
     operator_write, op_cost, _ = plan_with_diagnostics(
         initial=frozenset({'inventory_filtered'}),
-        goal=frozenset({'inventory_restock_ordered'}),
+        goal=frozenset({'inventory_restock_verified'}),
         actions=planner_actions,
         role='operator',
     )
-    assert operator_write == ['restock_inventory_item'] and op_cost == 2
+    assert operator_write == ['restock_inventory_item', 'verify_inventory_restock'] and op_cost == 3
+
+    purchase_orders = {}
+    approved_scope = {'INV-101': 6, 'INV-103': 1}
+
+    def restock(approval):
+        if approval != approved_scope:
+            raise PermissionError('Exact SKU and quantity approval required')
+        purchase_orders.update(approval)
+
+    def verify(_approval):
+        assert {sku: purchase_orders.get(sku) for sku in approved_scope} == approved_scope
+        assert set(purchase_orders) == set(approved_scope)
+
+    handlers = {'restock_inventory_item': restock, 'verify_inventory_restock': verify}
+    assert registered_specs[operator_write[0]].requires_approval
+    try:
+        handlers[operator_write[0]](None)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('An unapproved fixture write was accepted')
+    assert not purchase_orders
+    for step_name in operator_write:
+        handlers[step_name](approved_scope)
+    assert purchase_orders == approved_scope

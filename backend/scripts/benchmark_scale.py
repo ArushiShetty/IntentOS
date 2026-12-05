@@ -201,11 +201,11 @@ def run_scale_suite(n_records: int) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     specs: list[tuple[str, str, Callable[[], bool], str]] = [
         (
-            'Exact-reference payment lookup (API)',
+            'Payment list search with a full reference (API)',
             'GET /transactions?search=<ref>&limit=50',
             lambda: (r := client.get(f'/transactions?search={target_ref}&limit=50', headers=headers)).status_code == 200
             and len(r.json()['items']) == 1,
-            'Indexed (workspace_id, reference); excludes planner time',
+            'Workspace-scoped substring search using a full reference; excludes planner time',
         ),
         (
             'Filtered payment query (API)',

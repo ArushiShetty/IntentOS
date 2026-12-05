@@ -433,9 +433,22 @@ def build_workflow_plan(
     target_tx_ids: list[str] = []
     proposed_targets: list[dict[str, Any]] = []
     excluded_summary: dict[str, int] = {}
+    target_ticket: dict[str, str | None] | None = None
+
+    if intent.objective in ('investigate_payment', 'open_linked_ticket') and not intent.transaction_id:
+        return {
+            'status': 'clarification_required',
+            'reason': 'Select an available payment or enter its reference before planning.',
+            'initial_facts': [],
+            'goal_facts': [],
+            'steps': [],
+            'total_cost': 0,
+            'requires_approval': False,
+            'target_transaction_ids': [],
+            'proposed_targets': [],
+        }
 
     if intent.objective == 'investigate_payment':
-        assert intent.transaction_id is not None
         tx_row = repo.get_transaction(workspace_id, intent.transaction_id)
         if tx_row is None:
             return {
@@ -466,18 +479,21 @@ def build_workflow_plan(
                 'proposed_targets': [],
             }
         target_tx_ids = [tx_row['id']]
-        is_stale = False
+        # Older clients lack the timestamp contract. Explicit-context clients must supply it.
+        is_stale = context.use_objective_reference is not None
         if context.context_loaded_at:
             try:
                 loaded_dt = datetime.fromisoformat(context.context_loaded_at.replace('Z', '+00:00'))
-                if (datetime.now(timezone.utc) - loaded_dt).total_seconds() > 60:
-                    is_stale = True
-            except ValueError:
+                is_stale = not -5 <= (datetime.now(timezone.utc) - loaded_dt).total_seconds() <= 60
+            except (TypeError, ValueError):
                 is_stale = True
 
         if context.current_view in ('transactions', 'transaction_detail'):
             initial_facts.add('on_target_service')
-        if not is_stale and context.transaction_id == tx_row['id']:
+        same_payment = context.transaction_id == tx_row['id'] and (
+            not context.transaction_reference or context.transaction_reference.upper() == tx_row['reference'].upper()
+        )
+        if not is_stale and same_payment and context.current_view in ('transactions', 'transaction_detail'):
             if context.loaded_transactions:
                 initial_facts.add('tx_data_loaded')
             if context.current_view in ('transactions', 'transaction_detail'):
@@ -487,7 +503,6 @@ def build_workflow_plan(
         goal_facts = frozenset({'tx_detail_open'})
 
     elif intent.objective == 'open_linked_ticket':
-        assert intent.transaction_id is not None
         tx_row = repo.get_transaction(workspace_id, intent.transaction_id)
         if tx_row is None:
             return {
@@ -717,6 +732,11 @@ def build_workflow_plan(
             }
         if context.current_view == 'tickets':
             initial_facts.update({'on_target_service', 'support_open'})
+        target_ticket = {
+            'id': tk_row['id'],
+            'transaction_reference': tk_row.get('transaction_reference'),
+            'status': tk_row['status'],
+        }
         initial_facts.add('ticket_selected_for_resolution')
         goal_facts = frozenset({'ticket_resolution_verified', 'support_open'})
 
@@ -784,17 +804,32 @@ def build_workflow_plan(
     total_cost = sum(step['cost'] for step in steps)
     requires_approval = any(step['requires_approval'] for step in steps)
 
-    eliminated_steps: list[dict[str, str]] = []
-    chosen_names = set(step_names)
-    for spec in ACTION_SPECS:
-        if role not in spec.roles:
-            eliminated_steps.append(
-                {'action': spec.name, 'reason': f'Filtered by RBAC: role "{role}" not in {sorted(spec.roles)}'}
+    eliminated_steps = [
+        {'action': spec.name, 'reason': f'Filtered by RBAC: role "{role}" not in {sorted(spec.roles)}'}
+        for spec in ACTION_SPECS if role not in spec.roles
+    ]
+    # Keep the authorized goal and target binding. Remove only reusable client view facts.
+    required_facts = frozenset(initial_facts & {'ticket_selected_for_resolution'})
+    reuse_evidence = None
+    if initial_facts != required_facts:
+        baseline, baseline_cost, _ = plan_with_diagnostics(required_facts, goal_facts, planner_actions, role)
+        if baseline is not None and (baseline != step_names or baseline_cost != total_cost):
+            chosen_names = set(step_names)
+            skipped = [
+                name for name in baseline
+                if name not in chosen_names and SPEC_BY_NAME[name].adds <= initial_facts
+            ]
+            reused_facts = set().union(*(SPEC_BY_NAME[name].adds for name in skipped))
+            eliminated_steps.extend(
+                {'action': name, 'reason': f'Skipped by Dijkstra: context already satisfies {sorted(SPEC_BY_NAME[name].adds)}'}
+                for name in skipped
             )
-        elif spec.name not in chosen_names and spec.adds and spec.adds.issubset(initial_facts):
-            eliminated_steps.append(
-                {'action': spec.name, 'reason': f'Skipped by Dijkstra: context already satisfies {sorted(spec.adds)}'}
-            )
+            reuse_evidence = {
+                'baseline_step_count': len(baseline),
+                'baseline_cost': baseline_cost,
+                'reused_facts': sorted(reused_facts),
+                'skipped_actions': skipped,
+            }
 
     return {
         'status': 'planned',
@@ -816,4 +851,6 @@ def build_workflow_plan(
         'target_transaction_ids': target_tx_ids,
         'proposed_targets': proposed_targets,
         'excluded_summary': excluded_summary,
+        **({'optimization': reuse_evidence} if reuse_evidence else {}),
+        **({'target_ticket': target_ticket} if target_ticket else {}),
     }

@@ -39,8 +39,8 @@ def execute_run(
     preloaded_run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     run = preloaded_run or repo.get_run(actor.workspace_id, run_id)
-    if not run:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+    if not run or (actor.role != 'admin' and run['actor_id'] != actor.user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
 
     plan_obj = run['plan']
     intent = run['intent']
@@ -168,8 +168,8 @@ def acknowledge_ui_actions(
 ) -> dict[str, Any]:
     """Record client UI state confirmation distinctly from server-side data verification."""
     run = repo.get_run(actor.workspace_id, run_id)
-    if not run:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+    if not run or (actor.role != 'admin' and run['actor_id'] != actor.user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
 
     planned_ui = [
         s['name'] for s in run['plan'].get('steps', [])
@@ -401,10 +401,15 @@ def _execute_step(
 
     if action_name == 'resolve_support_ticket':
         require_write_role(actor)
-        tk_id = filters.get('ticket_id')
-        updated = repo.update_ticket_status(ws_id, tk_id, 'resolved') if tk_id else None
+        scope = plan_obj.get('target_ticket')
+        tk_id = scope['id'] if scope else filters.get('ticket_id')
+        if scope and tk_id != filters.get('ticket_id'):
+            raise RuntimeError('Ticket no longer matches the approved scope.')
+        updated = repo.update_ticket_status(
+            ws_id, tk_id, 'resolved', expected_status=scope['status'] if scope else None
+        ) if tk_id else None
         if not updated:
-            raise RuntimeError('Target support ticket not found in workspace.')
+            raise RuntimeError('The approved ticket no longer matches its previewed status or is unavailable. Re-plan before resolving it.')
         bag['resolved_ticket'] = updated
         return {'ticket_id': updated['id'], 'status': updated['status']}
 

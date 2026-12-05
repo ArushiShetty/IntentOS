@@ -120,6 +120,12 @@ export interface ProductFilters {
   search: string;
 }
 
+export interface ObjectiveReference {
+  kind: 'payment' | 'ticket';
+  record_id: string;
+  observed_at: string;
+}
+
 export interface IntentContext {
   current_view: string;
   transaction_id?: string | null;
@@ -132,6 +138,8 @@ export interface IntentContext {
   active_filters?: Record<string, unknown>;
   last_created_ticket_ids?: string[];
   selected_ticket_id?: string | null;
+  use_objective_reference?: boolean;
+  objective_reference?: ObjectiveReference | null;
 }
 
 export interface StructuredIntent {
@@ -230,6 +238,13 @@ export interface WorkflowPlan {
   requires_approval: boolean;
   target_transaction_ids: string[];
   proposed_targets?: ProposedTarget[];
+  target_ticket?: { id: string; transaction_reference: string | null; status: string };
+  optimization?: {
+    baseline_step_count: number;
+    baseline_cost: number;
+    reused_facts: string[];
+    skipped_actions: string[];
+  };
   excluded_summary?: {
     total_failed_in_range?: number;
     already_have_ticket?: number;

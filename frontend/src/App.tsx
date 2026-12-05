@@ -48,6 +48,7 @@ import type {
   MonthlyReport,
   NavTab,
   OverviewMetrics,
+  ObjectiveReference,
   Product,
   ProductFilters,
   RunEvent,
@@ -73,61 +74,59 @@ const NAV_ITEMS: { id: NavTab; label: string; path: string; icon: typeof Home }[
 ];
 
 const OVERVIEW_SUGGESTIONS = [
-  { label: 'Investigate a payment', prompt: 'Find why PAY-SYN-1001 failed.' },
   { label: 'Failed payments', prompt: 'Show failed payments.' },
   { label: 'Open support tickets', prompt: 'Show open support tickets.' },
-  { label: 'Compare laptops', prompt: 'Compare three laptops under ₹80,000.' },
   { label: 'Monthly report', prompt: "Prepare a report using last month's data." },
-  { label: 'Triage unresolved failures', prompt: 'Create support tickets for failed payments without tickets in the last 7 days.', writerOnly: true },
+  { label: 'My activity', prompt: 'Show my activity today.' },
 ];
+
+type DisplayReference = ObjectiveReference & { label: string };
+
+function paymentReference(payment: Transaction): DisplayReference {
+  return { kind: 'payment', record_id: payment.id, observed_at: new Date().toISOString(), label: payment.reference };
+}
+
+function ticketReference(ticket: Ticket): DisplayReference {
+  return { kind: 'ticket', record_id: ticket.id, observed_at: new Date().toISOString(), label: ticket.transaction_reference || 'Selected ticket' };
+}
 
 function getContextualSuggestions(
   tab: NavTab,
   role: SessionUser['role'],
-  selectedTx: Transaction | null,
+  payment: Transaction | null,
+  ticket: Ticket | null,
+  selectedProductCount: number,
+  hasReport: boolean,
+  referenceEnabled: boolean,
 ): string[] {
-  if (tab === 'transactions' && selectedTx) {
-    const items = [`Why did ${selectedTx.reference} fail?`, `Open the ticket linked to ${selectedTx.reference}.`];
-    if (role !== 'viewer' && !selectedTx.ticket_id && selectedTx.status === 'failed') {
-      items.push(`Create a support ticket for ${selectedTx.reference}.`);
-    }
-    items.push('Find failed payments above ₹10,000.');
-    return items;
-  }
-  if (tab === 'products') {
-    return [
-      'Compare three laptops under ₹80,000.',
-      'Find failed payments above ₹10,000.',
-      'Show my activity today.',
+  if (tab === 'transactions' && payment) {
+    const suggestions = [
+      payment.status === 'failed' ? 'Find why ' + payment.reference + ' failed.' : 'Inspect payment ' + payment.reference + '.',
     ];
+    if (payment.ticket_id) suggestions.push('Open the ticket linked to ' + payment.reference + '.');
+    if (role !== 'viewer' && !payment.ticket_id && payment.status === 'failed') {
+      suggestions.push('Create a support ticket for ' + payment.reference + '.');
+    }
+    return suggestions;
   }
   if (tab === 'tickets') {
-    return [
-      'Show open support tickets.',
-      'Find why PAY-SYN-1001 failed.',
-      ...(role !== 'viewer'
-        ? ['Create support tickets for failed payments without one in the last 7 days.']
-        : ['Show my activity today.']),
-    ];
+    const suggestions = ['Show open support tickets.'];
+    if (ticket?.transaction_reference) suggestions.push('Inspect payment ' + ticket.transaction_reference + '.');
+    if (ticket?.status === 'open' && role !== 'viewer') {
+      suggestions.push('Resolve ticket ' + ticket.id + '.');
+    }
+    return suggestions;
+  }
+  if (tab === 'products' && selectedProductCount >= 2 && referenceEnabled) {
+    return ['Compare these products by price.'];
   }
   if (tab === 'reports') {
-    return [
-      "Prepare a report using last month's data.",
-      'Find failed payments above ₹10,000.',
-      'Show my activity today.',
-    ];
+    return hasReport && referenceEnabled
+      ? ['Export this report.', "Prepare a report using last month's data."]
+      : ["Prepare a report using last month's data."];
   }
-  if (tab === 'history') {
-    return [
-      'Show my activity today.',
-      'Show my completed workflows today.',
-      ...(role === 'admin' ? ["Show Priya's completed workflows."] : ['Find why PAY-SYN-1001 failed.']),
-    ];
-  }
-  const prompts = OVERVIEW_SUGGESTIONS
-    .filter(({ writerOnly }) => !writerOnly || role !== 'viewer')
-    .map(({ prompt }) => prompt);
-  return role === 'viewer' ? [...prompts, 'Find failed payments above ₹10,000.', 'Show my activity today.'] : prompts;
+  if (tab === 'history') return ['Show my activity today.', 'Show my completed workflows today.'];
+  return OVERVIEW_SUGGESTIONS.map(({ prompt }) => prompt);
 }
 
 function tabFromPath(pathname: string): NavTab {
@@ -201,6 +200,9 @@ export function App() {
   const [tkLoading, setTkLoading] = useState(false);
   const [highlightedTicketIds, setHighlightedTicketIds] = useState<string[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [referenceEnabled, setReferenceEnabled] = useState(true);
+  const [objectiveReference, setObjectiveReference] = useState<DisplayReference | null>(null);
+  const paymentObservedAtRef = useRef<string | null>(null);
   const [lastCreatedTicketIds, setLastCreatedTicketIds] = useState<string[]>([]);
   const [activeIntentFilters, setActiveIntentFilters] = useState<Record<string, unknown>>({});
   const [consoleSuggestionsOpen, setConsoleSuggestionsOpen] = useState(false);
@@ -269,6 +271,37 @@ export function App() {
   );
 
   const activeTab = useMemo(() => tabFromPath(pathname), [pathname]);
+
+  useEffect(() => {
+    // Never carry objective references or reusable selections to a different session scope.
+    setObjectiveReference(null);
+    setReferenceEnabled(true);
+    setSelectedTransaction(null);
+    setDetailOpen(false);
+    setSelectedTicketId(null);
+    setSelectedProductIds([]);
+    setComparisonOpen(false);
+    setReport(null);
+    setReportDateFrom('');
+    setReportDateTo('');
+    setLastCreatedTicketIds([]);
+    setActiveIntentFilters({});
+    setRunOriginContext(null);
+    setActiveRun(null);
+    setActiveEvents([]);
+    setActiveInterpreted(null);
+    setLifecycle('idle');
+    paymentObservedAtRef.current = null;
+  }, [session?.user_id, session?.workspace_id]);
+
+  useEffect(() => {
+    if (!objectiveReference) return;
+    const expiresAt = Date.parse(objectiveReference.observed_at) + 15 * 60 * 1000;
+    const timer = window.setTimeout(() => {
+      setObjectiveReference((current) => current === objectiveReference ? null : current);
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [objectiveReference]);
 
   const navigate = useCallback((nextPath: string) => {
     if (window.location.pathname !== nextPath) {
@@ -565,6 +598,7 @@ export function App() {
         return [tx, ...prev];
       });
     }
+    paymentObservedAtRef.current = tx ? new Date().toISOString() : null;
     setSelectedTransaction(tx);
     setDetailOpen(openDetail);
   }, []);
@@ -872,21 +906,26 @@ export function App() {
             ...(previous || []).filter((item) => !resultIds.has(item.id)),
           ]);
         }
-        if (uiActions.length === 0) return null;
-        return dispatchUiActions(
+        const dispatched = uiActions.length > 0 ? dispatchUiActions(
           uiActions,
           { fetchedTx: mergedTx, comparedProducts: comparison?.products, report: rep },
           pathname,
           selectedTransaction?.id ?? null,
           detailOpen,
           dispatchHandlers,
-        );
+        ) : null;
+        if (resolvedTicket) {
+          setSelectedTicketId(resolvedTicket.id);
+          setTicketFilterStatus('all');
+          setTicketSearch('');
+        }
+        return dispatched;
       });
 
       if (outcome) {
         setLifecycle('executing');
         const ticketSelection = uiActions.find((action) => action.type === 'SELECT_TICKETS')?.params;
-        const selectedTicket = typeof ticketSelection?.selected_ticket_id === 'string' ? ticketSelection.selected_ticket_id : null;
+        const selectedTicket = resolvedTicket?.id ?? (typeof ticketSelection?.selected_ticket_id === 'string' ? ticketSelection.selected_ticket_id : null);
         const ticketIds = Array.isArray(ticketSelection?.ticket_ids)
           ? ticketSelection.ticket_ids.filter((id): id is string => typeof id === 'string')
           : [];
@@ -958,6 +997,19 @@ export function App() {
         setLifecycle('verified');
       }
 
+      if (referenceEnabled) {
+        const ticket = resolvedTicket ?? (objective === 'open_linked_ticket' ? linkedTicket : null)
+          ?? (createdTickets.length === 1 ? createdTickets[0] : null);
+        if (ticket) {
+          setObjectiveReference(ticketReference(ticket));
+        } else if (mergedTx && (objective === 'investigate_payment' || objective === 'open_linked_ticket')) {
+          setObjectiveReference(paymentReference(mergedTx));
+        }
+      }
+      if (resolvedTicket && !outcome && pathname === '/app/tickets') {
+        triggerDestinationFocus(pathname, { objective, selectedTicketId: resolvedTicket.id }, attemptId);
+      }
+
       if (createdTickets.length > 0 || objective === 'resolve_ticket') {
         // The workflow already supplied the focused records. Refresh the overview separately.
         if (overview !== null) {
@@ -971,7 +1023,7 @@ export function App() {
         void fetchRunsPage(activityPage, activityFilters);
       }
     },
-    [activityFilters, activityPage, detailOpen, dispatchHandlers, fetchRunsPage, overview, pathname, runs, selectedTransaction?.id, selectedTransaction?.reference, triggerDestinationFocus],
+    [activityFilters, activityPage, detailOpen, dispatchHandlers, fetchRunsPage, overview, pathname, referenceEnabled, runs, selectedTransaction?.id, selectedTransaction?.reference, triggerDestinationFocus],
   );
 
   const launchIntent = useCallback(
@@ -991,13 +1043,19 @@ export function App() {
 
       const ctx: IntentContext = {
         current_view: activeTab === 'transactions' && detailOpen && selectedTransaction ? 'transaction_detail' : activeTab,
-        transaction_id: activeTab === 'transactions' || activeTab === 'tickets' ? selectedTransaction?.id ?? null : null,
-        transaction_reference: activeTab === 'transactions' || activeTab === 'tickets' ? selectedTransaction?.reference ?? null : null,
-        loaded_transactions: transactions !== null,
-        context_loaded_at: new Date().toISOString(),
+        transaction_id: activeTab === 'transactions' ? selectedTransaction?.id ?? null : null,
+        transaction_reference: activeTab === 'transactions' ? selectedTransaction?.reference ?? null : null,
+        loaded_transactions: activeTab === 'transactions' && transactions !== null,
+        context_loaded_at: paymentObservedAtRef.current ?? undefined,
+        use_objective_reference: referenceEnabled,
+        objective_reference: referenceEnabled && objectiveReference ? {
+          kind: objectiveReference.kind,
+          record_id: objectiveReference.record_id,
+          observed_at: objectiveReference.observed_at,
+        } : null,
         product_ids: activeTab === 'products' ? selectedProductIds : [],
-        report_date_from: reportDateFrom || undefined,
-        report_date_to: reportDateTo || undefined,
+        report_date_from: activeTab === 'reports' && reportDateFrom ? reportDateFrom : undefined,
+        report_date_to: activeTab === 'reports' && reportDateTo ? reportDateTo : undefined,
         active_filters: activeIntentFilters,
         last_created_ticket_ids: lastCreatedTicketIds,
         selected_ticket_id: activeTab === 'tickets' ? selectedTicketId : null,
@@ -1082,6 +1140,8 @@ export function App() {
       }
     },
     [
+      objectiveReference,
+      referenceEnabled,
       activeIntentFilters,
       activeTab,
       applyCompletedRun,
@@ -1140,6 +1200,10 @@ export function App() {
     setIntentBusy(true);
     try {
       const res = await api.cancelRun(activeRun.id);
+      if (res.run.status !== 'cancelled') {
+        setBannerNotice({ kind: 'danger', message: 'The workflow has already left the approval stage.' });
+        return;
+      }
       setActiveRun(res.run);
       setActiveEvents(res.events);
       setLifecycle('cancelled');
@@ -1194,15 +1258,23 @@ export function App() {
     setLastCreatedTicketIds([]);
     setActiveIntentFilters({});
     setSelectedTicketId(null);
+    setObjectiveReference(null);
+    setReferenceEnabled(true);
+    paymentObservedAtRef.current = null;
     setTicketSearch('');
     setTicketPage(0);
     navigate('/');
   }
 
-  function handleInvestigateWithIntent(tx: Transaction) {
-    setSelectedTransaction(tx);
-    setDetailOpen(true);
+  function suggestIntent(prompt: string) {
+    setIntentQuery(prompt);
     intentInputRef.current?.focus();
+  }
+
+  function handleInvestigateWithIntent(tx: Transaction) {
+    handleSelectTransaction(tx, true);
+    if (referenceEnabled) setObjectiveReference(paymentReference(tx));
+    suggestIntent('Inspect payment ' + tx.reference + '.');
   }
 
   if (pathname === '/') {
@@ -1237,7 +1309,16 @@ export function App() {
   const tkList = tickets ?? [];
   const runList = runs ?? [];
   const compactConsole = activeTab !== 'overview';
-  const contextualSuggestions = getContextualSuggestions(activeTab, session.role, selectedTransaction);
+  const selectedTicket = activeTab === 'tickets'
+    ? tkList.find((ticket) => ticket.id === selectedTicketId) ?? null
+    : null;
+  const currentPayment = selectedTransaction
+    ? txList.find((payment) => payment.id === selectedTransaction.id) ?? selectedTransaction
+    : null;
+  const availableSelectionCount = prodList.filter((product) => selectedProductIds.includes(product.id)).length;
+  const contextualSuggestions = getContextualSuggestions(
+    activeTab, session.role, currentPayment, selectedTicket, availableSelectionCount, Boolean(report), referenceEnabled,
+  );
 
   const isMacPlatform = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
   const serviceLabel = NAV_ITEMS.find((item) => item.id === activeTab)?.label || activeTab;
@@ -1385,15 +1466,53 @@ export function App() {
                 <StudioOrbit lifecycle={lifecycle} />
               </header>
             )}
-            <section className={`intent-console ${compactConsole ? 'compact' : ''} ${consoleStateClass}`.trim()}>
+            <section
+              className={`intent-console ${compactConsole ? 'compact' : ''} ${consoleStateClass}`.trim()}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setConsoleSuggestionsOpen(false);
+              }}
+            >
               <div className="inspector-head">
                 <div className="intent-console-title">
                   {compactConsole && <StudioOrbit lifecycle={lifecycle} />}
                   <span className="eyebrow">{compactConsole ? 'Intent Console' : 'Run a workflow'}</span>
                 </div>
-                <span className="console-context-note mono" data-testid="console-context-indicator">
-                  Context: {consoleContextLabel}
-                </span>
+                <div className="console-context-tools">
+                  <span className="console-context-note mono" data-testid="console-context-indicator">
+                    View: {consoleContextLabel}
+                  </span>
+                  <button
+                    type="button"
+                    className="objective-reference-chip"
+                    aria-pressed={referenceEnabled}
+                    disabled={intentBusy}
+                    title="Use a remembered payment or ticket to interpret follow-up objectives"
+                    onClick={() => {
+                      if (!referenceEnabled) {
+                        if (selectedTicket) setObjectiveReference(ticketReference(selectedTicket));
+                        else if (activeTab === 'transactions' && selectedTransaction) {
+                          setObjectiveReference(paymentReference(selectedTransaction));
+                        }
+                      }
+                      setReferenceEnabled(!referenceEnabled);
+                    }}
+                  >
+                    {referenceEnabled ? (objectiveReference
+                      ? (objectiveReference.kind === 'ticket' ? 'Ticket: ' : 'Payment: ') + objectiveReference.label
+                      : 'References on') : 'Use context'}
+                  </button>
+                  {objectiveReference && (
+                    <button type="button" className="objective-reference-clear" disabled={intentBusy}
+                      aria-label="Clear objective context" title="Clear objective context"
+                      onClick={() => {
+                        setObjectiveReference(null);
+                        setReferenceEnabled(false);
+                      }}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <form
@@ -1409,7 +1528,6 @@ export function App() {
                   type="text"
                   value={intentQuery}
                   onFocus={() => setConsoleSuggestionsOpen(true)}
-                  onBlur={() => window.setTimeout(() => setConsoleSuggestionsOpen(false), 180)}
                   onChange={(e) => setIntentQuery(e.target.value)}
                   placeholder="What do you want to do?"
                   aria-label="Global intent bar"
@@ -1444,18 +1562,16 @@ export function App() {
 
               {!compactConsole ? (
                 <div className="chips overview-suggestions" role="group" aria-label="Suggested workflows">
-                  {OVERVIEW_SUGGESTIONS
-                    .filter(({ writerOnly }) => !writerOnly || session.role !== 'viewer')
-                    .map(({ label, prompt }) => (
-                      <button key={prompt} type="button" title={prompt} disabled={intentBusy} onClick={() => void launchIntent(prompt)}>
-                        {label}
-                      </button>
-                    ))}
+                  {OVERVIEW_SUGGESTIONS.map(({ label, prompt }) => (
+                    <button key={prompt} type="button" title={prompt} disabled={intentBusy} onClick={() => suggestIntent(prompt)}>
+                      {label}
+                    </button>
+                  ))}
                 </div>
               ) : consoleSuggestionsOpen && (
                 <div className="chips">
                   {contextualSuggestions.map((prompt) => (
-                    <button key={prompt} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => void launchIntent(prompt)}>
+                    <button key={prompt} type="button" disabled={intentBusy} onClick={() => suggestIntent(prompt)}>
                       {prompt}
                     </button>
                   ))}
@@ -1473,6 +1589,8 @@ export function App() {
             clarification={clarification}
             open={inspectorOpen}
             busy={intentBusy}
+            currentPayment={currentPayment}
+            currentTicket={selectedTicket}
             canWrite={session.role === 'operator' || session.role === 'admin'}
             onToggle={() => setInspectorOpen((o) => !o)}
             onDismiss={() => {
@@ -1481,7 +1599,7 @@ export function App() {
               setBannerNotice(null);
               setLifecycle('idle');
             }}
-            onRunSuggestedIntent={(prompt) => void launchIntent(prompt)}
+            onRunSuggestedIntent={suggestIntent}
             onApprove={() => void handleApproveRun()}
             onRetry={() => void handleRetryRun()}
             onCancel={() => void handleCancelRun()}
@@ -1601,7 +1719,12 @@ export function App() {
                 error={txError}
                 onPageChange={handleTxPageChange}
                 onFiltersChange={handleTransactionFiltersChange}
-                onSelectTransaction={handleSelectTransaction}
+                onSelectTransaction={(payment, openDetail) => {
+                  handleSelectTransaction(payment, openDetail);
+                  if (referenceEnabled && payment && openDetail) {
+                    setObjectiveReference(paymentReference(payment));
+                  }
+                }}
                 onTicketCreated={refreshAfterWrite}
                 onInvestigateWithIntent={handleInvestigateWithIntent}
                 onOpenLinkedTicket={(tx) => void launchIntent(`Open the ticket linked to ${tx.reference}.`)}
@@ -1622,7 +1745,11 @@ export function App() {
                 onSearchChange={handleTicketSearchChange}
                 onPageChange={handleTicketPageChange}
                 onTicketUpdated={refreshAfterWrite}
-                onSelectTicket={setSelectedTicketId}
+                onSelectTicket={(id) => {
+                  setSelectedTicketId(id);
+                  const ticket = tkList.find((item) => item.id === id);
+                  if (referenceEnabled && ticket) setObjectiveReference(ticketReference(ticket));
+                }}
                 onViewLinkedPayment={(tk) =>
                   void launchIntent(
                     tk.transaction_reference
@@ -1706,7 +1833,7 @@ export function App() {
                       className={i === 0 ? 'active' : ''}
                       onClick={() => {
                         setPalette(false);
-                        void launchIntent(s);
+                        suggestIntent(s);
                       }}
                     >
                       {s}

@@ -30,4 +30,22 @@ Any external SaaS or organization system can plug into the same `SERVICE_REGISTR
 4. **Verify with `plan_with_diagnostics`**:
    Run `plan_with_diagnostics(initial_facts, goal_facts, domain_actions, role)` to confirm shortest-path planning, context shortcutting (skipping navigation if `on_incidents_view` is already in `initial_facts`), and RBAC enforcement (`viewer` blocked on write actions).
 
-See [test_extensibility.py](file:///c:/intentos/IntentOS/backend/tests/test_extensibility.py) for executable verification of isolated `it_incidents` and `inventory` adapters running on the unmodified `planner.py` engine, and [ADDING_A_SERVICE.md](file:///c:/intentos/IntentOS/docs/ADDING_A_SERVICE.md) for the full 8-step service integration contract.
+See [test_extensibility.py](../backend/tests/test_extensibility.py) for executable verification of isolated `it_incidents` and `inventory` adapters running on the unmodified `planner.py` engine, and [ADDING_A_SERVICE.md](ADDING_A_SERVICE.md) for the full 8-step service integration contract.
+
+
+## Checkpoint 12 inventory fixture
+
+The existing test installs an inventory service descriptor and five action specs into copies of the deployed registries. The fixture offers stock filtering and a replenishment action with a separate read-back check.
+
+| Action | Preconditions | Effect | Cost | Role |
+| --- | --- | --- | ---: | --- |
+| `restock_inventory_item` | Inventory results filtered to a candidate set | Replenishment order recorded | 2 | Operator or admin, with exact SKU and quantity approval |
+| `verify_inventory_restock` | Replenishment order recorded | Replenishment independently verified | 1 | Operator or admin |
+
+The test dispatches the planned action names to fixture handlers. The write handler rejects missing scope approval, records the approved quantities in an in-memory store, and the verification handler reads back the exact keys and quantities. The same `plan_with_diagnostics` function plans the read and write paths, and it rejects the write goal for a viewer. The test checks the verified write path and total cost of 3. Inventory remains a fixture with no deployed route, database tables or business UI.
+
+Reproduce from `backend` with:
+
+```powershell
+python -m pytest -q tests/test_extensibility.py -k inventory
+```

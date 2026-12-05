@@ -519,8 +519,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def approve_run(run_id: str, actor: ActorContext = Depends(get_actor)) -> dict[str, Any]:
         require_write_role(actor)
         existing = repo.get_run(actor.workspace_id, run_id)
-        if not existing:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+        if not existing or (actor.role != 'admin' and existing['actor_id'] != actor.user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
         if existing['status'] != 'planned':
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -540,8 +540,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         require_write_role(actor)
         existing = repo.get_run(actor.workspace_id, run_id)
-        if not existing:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in workspace.')
+        if not existing or (actor.role != 'admin' and existing['actor_id'] != actor.user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Run not found in authorized scope.')
         if existing['status'] == 'planned':
             approved = repo.approve_run(actor.workspace_id, run_id, actor.user_id)
             if not approved:
@@ -567,7 +567,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
             run_id,
             'cancelled',
             {'objective': existing['intent'].get('objective'), 'message': 'Approval cancelled by user. No writes executed.'},
+            expected_status='planned',
         )
+        if cancelled is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='The workflow changed before it could be cancelled.')
         repo.add_run_event(run_id, 'cancel', 'cancelled', {'cancelled_by': actor.email or actor.user_id})
         return {'run': cancelled, 'events': repo.list_run_events(actor.workspace_id, run_id, verify_ownership=False)}
 

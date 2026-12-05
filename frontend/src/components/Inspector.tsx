@@ -35,6 +35,8 @@ interface InspectorProps {
   open: boolean;
   busy: boolean;
   canWrite: boolean;
+  currentPayment?: Transaction | null;
+  currentTicket?: Ticket | null;
   onToggle: () => void;
   onDismiss: () => void;
   onRunSuggestedIntent: (prompt: string) => void;
@@ -117,6 +119,8 @@ export function Inspector({
   open,
   busy,
   canWrite,
+  currentPayment,
+  currentTicket,
   onToggle,
   onDismiss,
   onRunSuggestedIntent,
@@ -174,6 +178,9 @@ export function Inspector({
   const contextSkipped = eliminated.filter((e) => e.reason.startsWith('Skipped by Dijkstra'));
   const perm = run?.plan?.permission_decision;
   const targets = run?.plan?.proposed_targets || [];
+  const resolutionTarget = run?.plan?.target_ticket;
+  const approvalTargetCount = resolutionTarget ? 1 : targets.length;
+  const optimization = run?.plan?.optimization;
   const excluded = run?.plan?.excluded_summary;
   const serverEvents = events.filter((e) => e.status === 'server_verified');
   const uiEvents = events.filter((e) => e.status === 'ui_confirmed');
@@ -252,7 +259,7 @@ export function Inspector({
     }
   } else if (isApprovalPending) {
     receiptHeadline = 'Approval required';
-    receiptDetail = `Review ${targets.length} proposed target record${targets.length === 1 ? '' : 's'} before execution.`;
+    receiptDetail = `Review ${approvalTargetCount} proposed target record${approvalTargetCount === 1 ? '' : 's'} before execution.`;
   } else if (run?.status === 'failed') {
     receiptHeadline = retryAllowed ? 'Recoverable interruption' : 'Workflow failed';
     receiptDetail = outcomeMsg || 'Execution or verification did not complete cleanly.';
@@ -265,30 +272,35 @@ export function Inspector({
   }
 
   // Context-aware, permission-checked next actions (never auto-executed, never shown to viewers for writes)
+  const suggestionPayment = currentPayment && currentPayment.id === txResult?.id ? currentPayment : txResult;
+  const suggestionTicket = currentTicket && currentTicket.id === relatedTicket?.id ? currentTicket : relatedTicket;
   const nextActions: { label: string; prompt: string }[] = [];
   if (run?.status === 'completed' && !clarification && !destinationFailed && !checkingDestination) {
-    if (run.intent.objective === 'investigate_payment' && txResult) {
-      if (relatedTicket) {
+    if (run.intent.objective === 'investigate_payment' && suggestionPayment) {
+      const ticketStatus = suggestionPayment.ticket_status ?? suggestionTicket?.status;
+      if (suggestionPayment.ticket_id || suggestionTicket) {
         nextActions.push({
-          label: `Open linked ticket (${relatedTicket.status})`,
-          prompt: `Open the ticket linked to ${txResult.reference}.`,
+          label: ticketStatus ? 'Open linked ticket (' + ticketStatus + ')' : 'Open linked ticket',
+          prompt: `Open the ticket linked to ${suggestionPayment.reference}.`,
         });
-      } else if (txResult.status === 'failed' && canWrite) {
+      } else if (suggestionPayment.status === 'failed' && canWrite) {
         nextActions.push({
-          label: `Create ticket for ${txResult.reference}`,
-          prompt: `Create a support ticket for ${txResult.reference}.`,
-        });
-      }
-      if (txResult.failure_code) {
-        nextActions.push({
-          label: `Find ${humanFailureReason(txResult.failure_code).toLowerCase()} failures`,
-          prompt: `Show failed payments with ${humanFailureReason(txResult.failure_code).toLowerCase()}.`,
+          label: `Create ticket for ${suggestionPayment.reference}`,
+          prompt: `Create a support ticket for ${suggestionPayment.reference}.`,
         });
       }
-    } else if (run.intent.objective === 'open_linked_ticket' && !relatedTicket && txResult?.status === 'failed' && canWrite) {
+      if (suggestionPayment.failure_code) {
+        nextActions.push({
+          label: `Find ${humanFailureReason(suggestionPayment.failure_code).toLowerCase()} failures`,
+          prompt: `Show failed payments with ${humanFailureReason(suggestionPayment.failure_code).toLowerCase()}.`,
+        });
+      }
+    } else if (run.intent.objective === 'open_linked_ticket' && suggestionTicket?.status === 'open' && canWrite) {
+      nextActions.push({ label: 'Resolve this ticket', prompt: 'Resolve ticket ' + suggestionTicket.id + '.' });
+    } else if (run.intent.objective === 'open_linked_ticket' && !suggestionTicket && suggestionPayment?.status === 'failed' && canWrite) {
       nextActions.push({
-        label: `Create ticket for ${txResult.reference}`,
-        prompt: `Create a support ticket for ${txResult.reference}.`,
+        label: `Create ticket for ${suggestionPayment.reference}`,
+        prompt: `Create a support ticket for ${suggestionPayment.reference}.`,
       });
     } else if (run.intent.objective === 'monthly_report') {
       nextActions.push({
@@ -398,17 +410,28 @@ export function Inspector({
             <div>
               <p className="eyebrow">Exact-scope approval required</p>
               <b>
-                Proposing {targets.length} support ticket{targets.length === 1 ? '' : 's'}
-                {run.intent.time_range_days ? ` (last ${run.intent.time_range_days} days window)` : ''}
+                {resolutionTarget ? 'Resolve 1 support ticket' : 'Create ' + targets.length + ' support ticket' + (targets.length === 1 ? '' : 's')}
+                {!resolutionTarget && run.intent.time_range_days ? ` (last ${run.intent.time_range_days} days window)` : ''}
               </b>
             </div>
-            {excluded && (
+            {!resolutionTarget && typeof excluded?.total_failed_in_range === 'number' && (
               <span className="muted" style={{ fontSize: 13 }}>
-                Failed in range: {excluded.total_failed_in_range ?? targets.length} · Already ticketed (excluded):{' '}
+                {(excluded.total_failed_in_range ?? 0) >= 200 ? 'Failed in examined batch' : 'Failed in range'}: {excluded.total_failed_in_range ?? targets.length} · Already ticketed (excluded):{' '}
                 {excluded.already_have_ticket ?? 0} · Eligible: {excluded.eligible_without_ticket ?? targets.length}
               </span>
             )}
           </div>
+
+          {resolutionTarget && (
+            <dl className="approval-scope" aria-label="Ticket resolution scope">
+              <div><dt>Ticket</dt><dd>{resolutionTarget.id}</dd></div>
+              <div><dt>Linked payment</dt><dd>{resolutionTarget.transaction_reference || 'No reference available'}</dd></div>
+              <div><dt>Status change</dt><dd>{resolutionTarget.status} → resolved</dd></div>
+            </dl>
+          )}
+          <p className="muted approval-safeguard">
+            Approval covers only the records shown. IntentOS checks your write permission and verifies the result.
+          </p>
 
           {targets.length > 0 && (
             <>
@@ -481,7 +504,7 @@ export function Inspector({
               Cancel
             </button>
             <button className="btn btn-primary" onClick={onApprove} type="button" disabled={busy}>
-              {busy ? 'Executing…' : `Approve & Execute (${targets.length})`}
+              {busy ? 'Executing…' : `Approve & Execute (${approvalTargetCount})`}
             </button>
           </div>
         </div>
@@ -532,10 +555,23 @@ export function Inspector({
                   : 'Planned workflow graph'}
             </span>
             <span className="muted mono" style={{ fontSize: 11 }}>
-              {run.intent.parser_source.replace(/_/g, ' ')} · cost {run.plan.total_cost}
+              {run.intent.parser_source.replace(/_/g, ' ')} · {steps.length} planned · cost {run.plan.total_cost}
               {typeof run.plan.explored_states === 'number' ? ` · ${run.plan.explored_states} states explored` : ''}
             </span>
           </div>
+
+          {optimization && (
+            <dl className="workflow-optimization" aria-label="Planner state reuse">
+              <div><dt>With current view</dt><dd>{steps.length} steps · cost {run.plan.total_cost}</dd></div>
+              <div><dt>Same goal without view state</dt><dd>{optimization.baseline_step_count} steps · cost {optimization.baseline_cost}</dd></div>
+              {optimization.reused_facts.length > 0 && (
+                <div><dt>Reused state</dt><dd>{optimization.reused_facts.map((fact) => fact.replace(/_/g, ' ')).join(', ')}</dd></div>
+              )}
+              {optimization.skipped_actions.length > 0 && (
+                <div><dt>Steps avoided</dt><dd>{optimization.skipped_actions.map((action) => action.toLowerCase().replace(/_/g, ' ')).join(', ')}</dd></div>
+              )}
+            </dl>
+          )}
 
           {(steps.length > 0 || contextSkipped.length > 0) && (
             <div className="flow workflow-graph" role="list" aria-label="Execution workflow graph">
@@ -717,9 +753,19 @@ export function Inspector({
                   </dd>
                 </div>
                 <div>
-                  <dt>Starting context (when submitted)</dt>
+                  <dt>Starting application state</dt>
                   <dd className="mono">{ctxLabel}</dd>
                 </div>
+                {originContext?.use_objective_reference !== undefined && (
+                  <div>
+                    <dt>Objective references</dt>
+                    <dd>{originContext.use_objective_reference
+                      ? originContext.objective_reference
+                        ? 'Reference supplied: ' + originContext.objective_reference.kind
+                        : 'Enabled, no record supplied'
+                      : 'Disabled'}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>Goal facts &amp; Run ID</dt>
                   <dd className="mono">

@@ -3625,6 +3625,73 @@ img {
   }
 }
 
+/* Checkpoint 12 context and exact approval scope */
+.console-context-tools {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.objective-reference-chip,
+.objective-reference-clear {
+  min-height: 25px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.objective-reference-chip[aria-pressed="true"] {
+  color: var(--iris);
+  background: rgba(182, 154, 247, 0.08);
+}
+
+.objective-reference-clear {
+  display: grid;
+  place-items: center;
+  padding: 2px 5px;
+}
+
+.workflow-optimization,
+.approval-scope {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: 6px 12px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.workflow-optimization dt,
+.approval-scope dt {
+  font-weight: 600;
+}
+
+.workflow-optimization dd,
+.approval-scope dd {
+  margin: 2px 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.approval-safeguard {
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .console-context-tools {
+    justify-content: flex-start;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .studio-orbit .studio-orbit-track,
   .studio-orbit .studio-orbit-core,

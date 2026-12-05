@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,9 @@ from uuid import UUID
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
+
+
+logger = logging.getLogger(__name__)
 
 
 def report_csv_path(date_from: str, date_to: str) -> str:
@@ -310,8 +314,16 @@ def _cached_gemini_call(
                 response_schema=GeminiIntentExtraction,
             ),
         )
+        if not response.text:
+            logger.warning('Gemini interpretation returned an empty response')
         return response.text or None
-    except Exception:
+    except Exception as error:
+        status = getattr(error, 'code', None)
+        logger.warning(
+            'Gemini interpretation failed: error_type=%s http_status=%s',
+            type(error).__name__,
+            status if isinstance(status, int) else 'unavailable',
+        )
         return None
 
 
@@ -332,7 +344,8 @@ def _try_gemini_extract(text: str, context: IntentContextInput) -> tuple[GeminiI
         return None, model
     try:
         return GeminiIntentExtraction.model_validate(json.loads(raw_text)), model
-    except Exception:
+    except (ValueError, TypeError):
+        logger.warning('Gemini interpretation failed schema validation')
         return None, model
 
 

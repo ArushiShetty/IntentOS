@@ -1372,12 +1372,16 @@ img {
   color: var(--muted);
   text-align: left;
   position: relative;
-  transition: color 160ms ease, background-color 160ms ease;
+  transition: color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }
 
 .nav-list button:hover {
   color: var(--text);
-  background: rgba(182, 154, 247, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(182, 154, 247, 0.24);
+}
+
+.nav-list button:not(.active):hover {
+  background-color: rgba(182, 154, 247, 0.13);
 }
 
 .nav-list button.active {
@@ -2878,23 +2882,23 @@ img {
   to { opacity: 0.56; }
 }
 
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .overview-stage::before {
-    content: '';
-    position: absolute;
-    z-index: -1;
-    left: -120px;
-    top: -100px;
-    width: 240px;
-    height: 200px;
-    background: radial-gradient(ellipse, rgba(182, 154, 247, 0.13), transparent 70%);
-    transform: translate(var(--studio-light-x, 0), var(--studio-light-y, 0));
-    opacity: 0;
-    transition: opacity var(--motion-hover) ease;
+@media (any-hover: hover) and (any-pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .site-pointer-glow {
+    position: fixed;
+    inset: -145px auto auto -145px;
+    width: 290px;
+    height: 290px;
+    z-index: 999;
     pointer-events: none;
+    background: radial-gradient(circle, rgba(182, 154, 247, var(--pointer-glow-strength, 0.10)), transparent 70%);
+    opacity: 0;
+    transition: opacity 140ms ease;
   }
 
-  .overview-stage:hover::before { opacity: 1; }
+  .site-pointer-glow[data-visible] { opacity: 1; }
+  #root:has(.overview-stage:hover) .site-pointer-glow { --pointer-glow-strength: 0.19; }
+  .nav-list button svg { transition: transform 150ms ease; }
+  .nav-list button:hover svg { transform: translateX(2px); }
 }
 
 @media (max-width: 480px) {

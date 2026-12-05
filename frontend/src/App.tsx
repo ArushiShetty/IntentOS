@@ -1447,16 +1447,7 @@ export function App() {
         </header>
 
         <div className={compactConsole ? 'page' : 'page page-overview'}>
-          <div
-            className={compactConsole ? undefined : 'overview-stage'}
-            onPointerMove={compactConsole ? undefined : (event) => {
-              if (event.pointerType !== 'mouse' || !window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) return;
-              const surface = event.currentTarget;
-              const bounds = surface.getBoundingClientRect();
-              surface.style.setProperty('--studio-light-x', (event.clientX - bounds.left) + 'px');
-              surface.style.setProperty('--studio-light-y', (event.clientY - bounds.top) + 'px');
-            }}
-          >
+          <div className={compactConsole ? undefined : 'overview-stage'}>
             {!compactConsole && (
               <header className="overview-heading">
                 <div>

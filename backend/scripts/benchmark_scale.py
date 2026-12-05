@@ -1,4 +1,4 @@
-"""Reproducible scalability & workflow efficiency benchmark comparing 1,000 vs 10,000 records.
+"""Reproducible scalability benchmark for 1,000, 10,000 and 100,000 records.
 
 Uses isolated SQLite/in-memory workspaces so primary demo/Supabase workspaces are never modified.
 Generates CSV and Markdown reports in docs/SCALE_BENCHMARK_RESULTS.{csv,md}.
@@ -6,6 +6,7 @@ Generates CSV and Markdown reports in docs/SCALE_BENCHMARK_RESULTS.{csv,md}.
 from __future__ import annotations
 
 import csv
+import math
 import os
 import platform
 import statistics
@@ -38,21 +39,41 @@ WARMUP_COUNT = 3
 SAMPLE_COUNT = 20
 
 
+def peak_rss_bytes() -> int | None:
+    if sys.platform == 'win32':
+        from ctypes import POINTER, Structure, WinDLL, byref, c_size_t, sizeof
+        from ctypes.wintypes import BOOL, DWORD, HANDLE
+
+        class MemoryCounters(Structure):
+            _fields_ = [('size', DWORD), ('faults', DWORD), ('working_set_counters', c_size_t * 8)]
+
+        current_process = WinDLL('kernel32').GetCurrentProcess
+        current_process.restype = HANDLE
+        query = WinDLL('psapi').GetProcessMemoryInfo
+        query.argtypes = (HANDLE, POINTER(MemoryCounters), DWORD)
+        query.restype = BOOL
+        counters = MemoryCounters(size=sizeof(MemoryCounters))
+        if query(current_process(), byref(counters), counters.size):
+            return counters.working_set_counters[0]
+    elif sys.platform.startswith(('linux', 'darwin')):
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return peak if sys.platform == 'darwin' else peak * 1024
+    return None
+
+
 def _seed_isolated_scale_data(repo: Repository, n_tx: int) -> dict[str, str]:
     conn = repo._connect()
     now = datetime.now(timezone.utc)
     tx_rows = []
-    first_failed_id = ''
     target_ref = f'BENCH-SYN-{max(1, n_tx // 2):06d}'
-    target_ref_id = ''
     failed_ids_for_tickets: list[tuple[str, str]] = []
 
     for i in range(1, n_tx + 1):
         tx_id = f'90000000-0000-4000-8000-{i:012d}'
         ref = f'BENCH-SYN-{i:06d}'
         status = 'failed' if i % 4 == 0 else ('pending' if i % 10 == 0 else 'succeeded')
-        if ref == target_ref:
-            target_ref_id = tx_id
         f_code = 'gateway_timeout' if status == 'failed' else None
         created_at = (now - timedelta(days=i % 45)).isoformat()
         tx_rows.append((
@@ -69,8 +90,6 @@ def _seed_isolated_scale_data(repo: Repository, n_tx: int) -> dict[str, str]:
         ))
         if status == 'failed' and i % 45 >= 14:
             failed_ids_for_tickets.append((tx_id, ref))
-        elif status == 'failed' and not first_failed_id:
-            first_failed_id = tx_id
 
     conn.executemany(
         """
@@ -141,7 +160,6 @@ def _seed_isolated_scale_data(repo: Repository, n_tx: int) -> dict[str, str]:
     repo._close(conn)
     return {
         'target_ref': target_ref,
-        'target_id': first_failed_id or target_ref_id,
         'products_seeded': str(n_products),
         'tickets_seeded': str(len(tk_rows)),
     }
@@ -149,7 +167,7 @@ def _seed_isolated_scale_data(repo: Repository, n_tx: int) -> dict[str, str]:
 
 def _percentile(values: list[float], pct: float) -> float:
     ordered = sorted(values)
-    idx = min(len(ordered) - 1, max(0, int(round((pct / 100.0) * (len(ordered) - 1)))))
+    idx = math.ceil(pct / 100 * len(ordered)) - 1
     return round(ordered[idx], 2)
 
 
@@ -209,10 +227,10 @@ def run_scale_suite(n_records: int) -> list[dict[str, object]]:
         ),
         (
             'Filtered payment query (API)',
-            'GET /transactions?status=failed&min_amount_minor=1000000&limit=50',
-            lambda: client.get('/transactions?status=failed&min_amount_minor=1000000&limit=50', headers=headers).status_code
-            == 200,
-            'Server-side filtered + 50-row bounded pagination',
+            'GET /transactions?status=failed&min_amount_minor=100000&limit=50&offset=50',
+            lambda: (r := client.get('/transactions?status=failed&min_amount_minor=100000&limit=50&offset=50', headers=headers)).status_code == 200
+            and r.json()['offset'] == 50 and 0 < len(r.json()['items']) <= 50,
+            'Workspace-filtered second page with a 50-row bound',
         ),
         (
             'Monthly report aggregation (API)',
@@ -257,17 +275,36 @@ def run_scale_suite(n_records: int) -> list[dict[str, object]]:
             'notes': note,
         })
 
-    # Concurrency guard verification (separate from latency rows)
-    def _concurrent_write(_) -> int:
-        return client.post(
+    def _concurrent_write(peer: TestClient, transaction_id: str) -> int:
+        return peer.post(
             '/tickets',
             headers=headers,
-            json={'transaction_id': meta['target_id'], 'summary': 'Concurrent duplicate guard'},
+            json={'transaction_id': transaction_id, 'summary': 'Concurrent duplicate guard'},
         ).status_code
 
     with ThreadPoolExecutor(max_workers=10) as pool:
-        codes = list(pool.map(_concurrent_write, range(10)))
-    assert codes.count(201) == 1 and codes.count(409) == 9
+        targets = iter(repo.list_transactions(DEMO_WORKSPACE_ID, unresolved_only=True, limit=WARMUP_COUNT + SAMPLE_COUNT))
+
+        def verify_concurrency() -> bool:
+            target = next(targets)
+            # Give each independent sample its own client so the route rate limit
+            # does not mask the database's duplicate-write behavior.
+            with TestClient(app, client=(target['id'], 50000)) as peer:
+                codes = list(pool.map(_concurrent_write, [peer] * 10, [target['id']] * 10))
+            return codes.count(201) == 1 and codes.count(409) == 9
+
+        result = _measure(verify_concurrency)
+    rows.append({
+        'dataset_transactions': n_records,
+        'products_count': int(meta['products_seeded']),
+        'tickets_count': int(meta['tickets_seeded']),
+        'benchmark': 'Duplicate-write protection (10 concurrent requests)',
+        'operation': 'POST /tickets',
+        'warmup_count': WARMUP_COUNT,
+        'sample_count': SAMPLE_COUNT,
+        **result,
+        'notes': 'One created and nine conflicts per sample, each with an independent failed transaction',
+    })
     return rows
 
 
@@ -285,7 +322,7 @@ def _check_batch_eligibility(client: TestClient, headers: dict[str, str]) -> boo
 
 def main() -> int:
     all_rows: list[dict[str, object]] = []
-    for size in (1000, 10000):
+    for size in (1000, 10000, 100000):
         all_rows.extend(run_scale_suite(size))
 
     csv_path = ROOT / 'docs' / 'SCALE_BENCHMARK_RESULTS.csv'
@@ -296,12 +333,15 @@ def main() -> int:
 
     md_path = ROOT / 'docs' / 'SCALE_BENCHMARK_RESULTS.md'
     env_desc = f'Python {platform.python_version()} · {platform.system()} {platform.release()} · SQLite :memory: TestClient (isolated benchmark, zero Gemini/network latency)'
+    peak_bytes = peak_rss_bytes()
+    peak = f'{peak_bytes / 1024**2:.1f} MiB' if peak_bytes is not None else 'unavailable on this platform'
     lines = [
-        '# IntentOS Scale Benchmark Results (1,000 vs 10,000 Transactions)',
+        '# IntentOS Local SQLite Scale Benchmark',
         '',
         f'- **Environment:** {env_desc}',
         f'- **Warm-up count:** {WARMUP_COUNT} per operation · **Measurement samples:** {SAMPLE_COUNT} per operation',
-        '- **Separation note:** Planner timings measure `plan_with_diagnostics` CPU execution only; API timings measure FastAPI + repository execution; full browser UI latency (including live Supabase Postgres + network + React/DOM ack) is measured separately in Playwright (`TEST_A_AND_O` = `3,760.6 ms`).',
+        f'- **Peak process resident memory:** {peak} across the entire run, including fixture creation and the API runtime.',
+        '- **Method:** Python wall-clock time with a nearest-rank p95. Planner timings measure CPU execution only. API timings include FastAPI and the local SQLite repository. Duplicate protection measures a group of ten requests. These runs provide no production PostgreSQL or browser timings.',
         '',
         '| Tx Dataset | Products / Tickets | Operation | Warm-up | Samples | Median (ms) | p95 (ms) | Errors | Notes |',
         '| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |',
@@ -310,17 +350,12 @@ def main() -> int:
         lines.append(
             f"| {r['dataset_transactions']:,} | {r['products_count']} / {r['tickets_count']} | {r['benchmark']} (`{r['operation']}`) | {r['warmup_count']} | {r['sample_count']} | {r['median_ms']} | {r['p95_ms']} | {r['errors']} | {r['notes']} |"
         )
-    lines.extend([
-        '',
-        '### Concurrency Safety Verification',
-        '- 10 parallel `POST /tickets` writes targeting the same failed transaction at both `1,000` and `10,000` scale returned `201 Created` × `1` and `409 Conflict` × `9`.',
-    ])
     md_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     print(f'Wrote {csv_path} and {md_path}')
     for r in all_rows:
         print(f"{r['dataset_transactions']}tx | {r['benchmark']}: median={r['median_ms']}ms p95={r['p95_ms']}ms errors={r['errors']}")
-    return 0
+    return int(any(row['errors'] for row in all_rows))
 
 
 if __name__ == '__main__':

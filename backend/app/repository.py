@@ -647,9 +647,12 @@ class Repository:
                 clauses.append('tk.status = ?')
                 params.append(status)
             if search and search.strip():
-                term = f'%{search.strip().lower()}%'
-                clauses.append('(LOWER(t.reference) LIKE ? OR LOWER(tk.summary) LIKE ? OR LOWER(COALESCE(t.failure_code, \'\')) LIKE ?)')
-                params.extend([term, term, term])
+                term = search.strip().lower()
+                clauses.append('(' + ' OR '.join(
+                    f'INSTR(LOWER({column}), ?) > 0'
+                    for column in ('t.reference', 'tk.summary', 't.customer_label', 't.failure_code')
+                ) + ')')
+                params.extend([term] * 4)
             where_sql = ' AND '.join(clauses)
             params.extend([max(1, min(limit, 200)), max(0, offset)])
             rows = conn.execute(
@@ -668,7 +671,7 @@ class Repository:
                   ON t.workspace_id = tk.workspace_id AND t.id = tk.transaction_id
                 JOIN users u ON u.id = tk.created_by
                 WHERE {where_sql}
-                ORDER BY tk.created_at DESC
+                ORDER BY tk.created_at DESC, tk.id ASC
                 LIMIT ? OFFSET ?
                 """,
                 params,
@@ -868,9 +871,14 @@ class Repository:
                 clauses.append("json_extract(r.intent_json, '$.objective') = ?")
                 params.append(objective)
             if search and search.strip():
-                term = f'%{search.strip().lower()}%'
-                clauses.append("(LOWER(r.intent_json) LIKE ? OR LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ?)")
-                params.extend([term, term, term])
+                term = search.strip().lower()
+                clauses.append('(' + ' OR '.join(
+                    f'INSTR(LOWER({column}), ?) > 0' for column in (
+                        "json_extract(r.intent_json, '$.raw_text')", "json_extract(r.intent_json, '$.objective')",
+                        'u.name', 'u.email',
+                    )
+                ) + ')')
+                params.extend([term] * 4)
             if from_iso:
                 clauses.append('r.created_at >= ?')
                 params.append(from_iso)
@@ -897,7 +905,7 @@ class Repository:
                 JOIN users u ON u.id = r.actor_id
                 LEFT JOIN memberships m ON m.workspace_id = r.workspace_id AND m.user_id = r.actor_id
                 WHERE {where_sql}
-                ORDER BY r.created_at DESC
+                ORDER BY r.created_at DESC, r.id ASC
                 LIMIT ? OFFSET ?
                 """,
                 page_params,

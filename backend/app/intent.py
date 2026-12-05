@@ -7,11 +7,16 @@ import re
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Literal
+from urllib.parse import urlencode
 from uuid import UUID
 
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
+
+
+def report_csv_path(date_from: str, date_to: str) -> str:
+    return '/reports/monthly.csv?' + urlencode({'from': date_from, 'to': date_to})
 
 
 def previous_calendar_month_bounds(now: datetime | None = None) -> tuple[str, str, str]:
@@ -162,16 +167,16 @@ class GeminiIntentExtraction(BaseModel):
     status_filter: Literal['all', 'failed', 'succeeded', 'pending', 'open', 'resolved'] | None = None
     category: str | None = None
     availability: Literal['in_stock', 'limited', 'preorder'] | None = None
-    max_price_inr: int | None = None
-    min_amount_inr: int | None = None
+    max_price_inr: int | None = Field(default=None, ge=0)
+    min_amount_inr: int | None = Field(default=None, ge=0)
     search_query: str | None = None
     sort_by: Literal['price_asc', 'price_desc', 'name'] | None = None
     product_names: list[str] = Field(default_factory=list)
     time_range_days: int | None = None
     use_previous_calendar_month: bool = False
     use_current_calendar_month: bool = False
-    report_month: int | None = None
-    report_year: int | None = None
+    report_month: int | None = Field(default=None, ge=1, le=12)
+    report_year: int | None = Field(default=None, ge=1, le=9998)
     export_csv: bool = False
     write_intent: bool = False
     required_outputs: list[str] = Field(default_factory=list)
@@ -288,6 +293,8 @@ def _cached_gemini_call(
         '- monthly_report (reports): prepare or export a report (use_previous_calendar_month=true for "last month", use_current_calendar_month=true for "this month", or set report_month 1-12 and optional report_year when a specific month name like October is requested)\n'
         '- compare_products (products): compare 3 products, optionally filtered by category/max_price_inr/sort_by\n'
         '- unsupported: anything outside these 4 services\n'
+        'A request to tell, show, list, or display unsuccessful charges is filter_payments with status_filter=failed and write_intent=false. '
+        'Select a ticket write only if the user expressly asks to create or resolve a support ticket.\n'
         'Never generate SQL, JS, or action sequences.\n'
         f'UI View: {current_view}; Selected Payment Context: {has_tx_ctx}; Selected Products: {selected_products_count}.\n'
         f'User Goal: {normalized_text}'
@@ -492,7 +499,9 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
         "prepare a report using last month's data",
         'prepare a report using last month data',
         'prepare monthly report',
+        'prepare a monthly report',
         'generate monthly report',
+        'generate a monthly report',
         'prepare a report for this month',
         'prepare a report for current month',
         'export this report',
@@ -770,11 +779,24 @@ def _fast_path_parse(text: str, context: IntentContextInput) -> dict[str, Any] |
         and 'this transaction' not in lower
         and not ref_match
     ):
-        status = (
-            'failed'
-            if ('failed' in lower or 'failure' in lower or failure_code_search)
-            else ('succeeded' if ('succeeded' in lower or 'successful' in lower) else 'all')
-        )
+        statuses = {
+            status for status, pattern in (
+                ('failed', r'\b(?:failed|faild|failure|failures)\b'),
+                ('succeeded', r'\b(?:succeeded|successful)\b'),
+                ('pending', r'\bpending\b'),
+            ) if re.search(pattern, lower)
+        }
+        if failure_code_search:
+            statuses.add('failed')
+        if len(statuses) > 1:
+            return {
+                'objective': 'filter_payments',
+                'target_service': 'transactions',
+                'clarification_needed': True,
+                'clarification_type': 'general',
+                'clarification_question': 'Which payment status should I filter by: failed, successful, or pending?',
+            }
+        status = next(iter(statuses), 'all')
         days = 7 if 'last week' in lower else (_parse_days_match(days_match.group(1)) if days_match else None)
         extra_filters: dict[str, Any] = {'status': status}
         min_minor = _parse_inr_match(min_amt_match)
@@ -891,18 +913,6 @@ def _deterministic_fallback_parse(text: str, context: IntentContextInput) -> dic
             'required_outputs': ['summary_metrics', 'status_breakdown', 'failure_codes', 'csv_export'],
         }
 
-    if ('create' in lower or 'open' in lower) and 'ticket' in lower:
-        days = _parse_days_match(days_match.group(1)) if days_match else 7
-        return {
-            'objective': 'triage_failed_payments',
-            'target_service': 'tickets',
-            'target_entities': ['transactions', 'tickets'],
-            'filters': {'status': 'failed', 'unresolved_only': True},
-            'time_range_days': days,
-            'write_intent': True,
-            'required_outputs': ['failed_payments', 'created_tickets'],
-        }
-
     if 'ticket' in lower or 'support' in lower:
         return {
             'objective': 'list_tickets',
@@ -980,6 +990,14 @@ def interpret_intent(
         )
 
     context = _parsing_context(context)
+    clauses = re.split(r';\s*|\band\s+(?:then\s+)?(?=(?:show|list|find|create|resolve|open|export|prepare|generate|compare)\b)', cleaned, flags=re.IGNORECASE)
+    if len(clauses) > 1:
+        separate = {_clause['objective'] for clause in clauses if (_clause := _fast_path_parse(clause, context))}
+        if len(separate - {'unsupported'}) > 1 and separate & {'monthly_report', 'compare_products'}:
+            return StructuredIntent(
+                raw_text=cleaned, objective='unsupported', clarification_needed=True,
+                clarification_type='general', clarification_question='Which objective should I handle first? Submit one objective at a time.',
+            )
     fast = _fast_path_parse(cleaned, context)
     model_id: str | None = None
     parser_source: Literal['deterministic_fast_path', 'gemini', 'deterministic_fallback']
@@ -991,6 +1009,12 @@ def interpret_intent(
         gemini_parsed, model_id = _try_gemini_extract(cleaned, context)
         if gemini_parsed is not None:
             parser_source = 'gemini'
+            if gemini_parsed.write_intent or gemini_parsed.objective in ('triage_failed_payments', 'resolve_ticket'):
+                return StructuredIntent(
+                    raw_text=cleaned, objective='unsupported', parser_source=parser_source, model_id=model_id,
+                    clarification_needed=True, clarification_type='general',
+                    clarification_question='Would you like to look up a record or change a support ticket? State the operation explicitly.',
+                )
             filters: dict[str, Any] = {}
             if gemini_parsed.status_filter:
                 filters['status'] = gemini_parsed.status_filter
@@ -998,9 +1022,9 @@ def interpret_intent(
                 filters['category'] = gemini_parsed.category
             if gemini_parsed.availability:
                 filters['availability'] = gemini_parsed.availability
-            if gemini_parsed.max_price_inr:
+            if gemini_parsed.max_price_inr is not None:
                 filters['max_price_minor'] = gemini_parsed.max_price_inr * 100
-            if gemini_parsed.min_amount_inr:
+            if gemini_parsed.min_amount_inr is not None:
                 filters['min_amount_minor'] = gemini_parsed.min_amount_inr * 100
             if gemini_parsed.search_query:
                 filters['search'] = gemini_parsed.search_query
@@ -1128,6 +1152,20 @@ def interpret_intent(
 
     if obj == 'monthly_report':
         filters = dict(candidate.get('filters') or {})
+        explicit_date = re.search(r'\b(20\d\d)-(\d{2})-(\d{2})\b', cleaned)
+        named_date = re.search(rf'\b({"|".join(_MONTH_NAMES)})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(20\d\d)\b', cleaned, re.IGNORECASE)
+        try:
+            if explicit_date:
+                datetime(*(int(value) for value in explicit_date.groups()))
+            if named_date:
+                month, day, year = named_date.groups()
+                datetime(int(year), _MONTH_NAMES[month.lower()], int(day))
+        except ValueError:
+            return StructuredIntent(
+                raw_text=cleaned, objective=obj, target_service='reports', parser_source=parser_source,
+                clarification_needed=True, clarification_type='general',
+                clarification_question='That date is invalid. Provide a valid calendar month and year.',
+            )
         if 'export this report' in cleaned.lower() and not (context.report_date_from and context.report_date_to):
             candidate['clarification_needed'] = True
             candidate['clarification_type'] = 'general'

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import os
 import re
 import subprocess
@@ -107,9 +108,42 @@ def verify(screenshots: Path) -> None:
         expect(page.get_by_role('button', name='References on', exact=True)).to_be_visible()
         expect(page.locator('.objective-reference-chip')).not_to_contain_text('PAY-SYN-1002')
 
+        page.get_by_role('navigation', name='Main navigation').get_by_role('button', name='Reports', exact=True).click()
+        expect(page).to_have_url(WEB + '/app/reports')
+        report_url = '**/reports/monthly'
+        pending = []
+        page.route(report_url, lambda route: pending.append(route))
+        page.get_by_role('button', name='Previous calendar month', exact=True).click()
+        expect(page.get_by_role('button', name='Loading…', exact=True)).to_be_disabled()
+        assert len(pending) == 1
+        with page.expect_response(lambda response: response.url == API + '/reports/monthly') as response:
+            pending.pop().continue_()
+        page.unroute(report_url)
+        expect(page.get_by_test_id('report-summary-panel')).to_be_visible()
+        expected_rows = response.value.json()['total_transactions']
+        assert expected_rows > 0
+        with page.expect_download() as downloaded:
+            page.get_by_test_id('export-csv-btn').click()
+        target = screenshots / downloaded.value.suggested_filename
+        downloaded.value.save_as(target)
+        with target.open(encoding='utf-8-sig', newline='') as file:
+            report_csv = csv.DictReader(file)
+            assert report_csv.fieldnames[:3] == ['reference', 'customer_label', 'amount_minor']
+            assert sum(1 for _ in report_csv) == expected_rows
+
+        page.get_by_label('Report start date').fill('2020-02-01')
+        page.get_by_label('Report end date').fill('2020-01-01')
+        page.get_by_role('button', name='Apply range', exact=True).click()
+        expect(page.get_by_role('alert').filter(has_text='Start date must be on or before end date.')).to_be_visible()
+        page.get_by_label('Report end date').fill('2020-02-02')
+        page.get_by_role('button', name='Apply range', exact=True).click()
+        expect(page.get_by_text('No authorized payment activity in this period.', exact=True)).to_be_visible()
+        page.get_by_test_id('report-summary-panel').screenshot(path=screenshots / '06-empty-report.png')
+
         assert not errors, errors
         browser.close()
     print('PASS reference continuity, clear and reuse, computed optimization, suggestion staging, exact approval, viewer write denial and 320px layout')
+    print('PASS report loading state, downloaded CSV matches totals, invalid range error, and genuine empty state')
 
 
 def main() -> None:

@@ -21,6 +21,8 @@ Reads and writes emit auditable execution events. The browser acknowledges only 
 
 ## APIs and storage
 
-The browser uses `/auth/me`, `/intents/interpret`, `/runs/plan`, `/runs/{id}/approve-and-execute`, `/runs/{id}/ui-ack`, business service routes and run history. `/health` is public. Gemini, when configured, supplies schema-constrained interpretation after deterministic rules. The application verifies record references, permission and executable actions separately. The planner and executor do not run model-generated code.
+The browser uses `/auth/me`, `/intents/interpret`, `/runs/plan`, `/runs/{id}/approve-and-execute`, `/runs/{id}/ui-ack`, business service routes and run history. `/health` is public. Gemini, when configured, supplies schema-constrained interpretation after deterministic rules. Supported ticket mutations require explicit language recognized by those rules. A model-only write classification triggers clarification. The application verifies record references, permissions and executable actions separately. The planner and executor do not run model-generated code.
 
-See [Checkpoint 12 validation and scalability](CHECKPOINT_12_VALIDATION.md) for query, concurrency and benchmark limits and [the extensibility example](EXTENSIBILITY.md#checkpoint-12-inventory-fixture) for the isolated adapter.
+Supabase ticket search filters ticket and linked-payment fields before paging. Activity filters objective text and matching actor IDs before paging and reports the count from PostgREST. Actor metadata still depends on the bounded Auth directory. Migration 006 enforces actor or workspace-admin audit visibility in direct database reads and reserves ticket and audit writes for the server. Report exports validate dates and report a range error above 20,000 rows.
+
+See [Checkpoint 13 test results](../TEST_REPORT.md), [local scale benchmarks](SCALE_BENCHMARK_RESULTS.md) and [the extensibility example](EXTENSIBILITY.md#checkpoint-12-inventory-fixture).

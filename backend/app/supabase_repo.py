@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -15,6 +16,16 @@ from app.repository import DuplicateTicketError
 def _utc_iso(dt: datetime | None = None) -> str:
     value = dt or datetime.now(timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
+
+
+def _literal_search(term: str, *, whole_value: bool = False) -> str:
+    # PostgreSQL matches this as a literal regex substring. Quote it again for
+    # PostgREST's filter grammar, where commas and parentheses delimit clauses.
+    pattern = re.sub(r'([\\.^$*+?{}\[\]|()])', r'\\\1', term.strip())
+    if whole_value:
+        pattern = f'^{pattern}$'
+    quoted = pattern.replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{quoted}"'
 
 
 class SupabaseRepository:
@@ -212,8 +223,8 @@ class SupabaseRepository:
         if max_amount_minor is not None:
             params.append(('amount_minor', f'lte.{max_amount_minor}'))
         if search and search.strip():
-            term = search.strip()
-            params.append(('or', f'(reference.ilike.*{term}*,customer_label.ilike.*{term}*,failure_code.ilike.*{term}*)'))
+            term = _literal_search(search)
+            params.append(('or', f'(reference.imatch.{term},customer_label.imatch.{term},failure_code.imatch.{term})'))
         resp = self._request('GET', '/transactions', params=params, extra_headers={'Prefer': 'count=exact'})
         resp.raise_for_status()
         rows = [self._normalize_tx(r) for r in resp.json()]
@@ -239,7 +250,7 @@ class SupabaseRepository:
     def get_transaction_by_reference(self, workspace_id: str, reference: str) -> dict[str, Any] | None:
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
-            ('reference', f'ilike.{reference.strip()}'),
+            ('or', f'(reference.imatch.{_literal_search(reference, whole_value=True)})'),
             ('select', '*,tickets(id,status,summary)'),
             ('limit', '1'),
         ]
@@ -270,30 +281,25 @@ class SupabaseRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        eff_limit = 200 if (search and search.strip()) else max(1, min(limit, 200))
-        eff_offset = 0 if (search and search.strip()) else max(0, offset)
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
-            ('order', 'created_at.desc'),
-            ('limit', str(eff_limit)),
-            ('offset', str(eff_offset)),
+            ('order', 'created_at.desc,id.asc'),
+            ('limit', str(max(1, min(limit, 200)))),
+            ('offset', str(max(0, offset))),
         ]
         if status and status != 'all':
             params.append(('status', f'eq.{status}'))
+        if search and search.strip():
+            term = _literal_search(search)
+            params[1] = ('select', params[1][1] + ',payment_match:transactions()')
+            params.extend([
+                ('payment_match.or', f'(reference.imatch.{term},customer_label.imatch.{term},failure_code.imatch.{term})'),
+                ('or', f'(summary.imatch.{term},payment_match.not.is.null)'),
+            ])
         resp = self._request('GET', '/tickets', params=params)
         resp.raise_for_status()
-        rows = [self._normalize_ticket(r) for r in resp.json()]
-        if search and search.strip():
-            term = search.strip().lower()
-            rows = [
-                r for r in rows
-                if term in (r.get('transaction_reference') or '').lower()
-                or term in (r.get('summary') or '').lower()
-                or term in (r.get('customer_label') or '').lower()
-                or term in (r.get('failure_code') or '').lower()
-            ][:limit]
-        return rows
+        return [self._normalize_ticket(row) for row in resp.json()]
 
     def update_ticket_status(
         self, workspace_id: str, ticket_id: str, status: str, *, expected_status: str | None = None
@@ -405,14 +411,14 @@ class SupabaseRepository:
             ('offset', str(max(0, offset))),
         ]
         if category and category != 'all':
-            params.append(('category', f'ilike.{category.strip()}'))
+            params.append(('and', f'(category.imatch.{_literal_search(category, whole_value=True)})'))
         if max_price_minor is not None:
             params.append(('monthly_price_minor', f'lte.{max_price_minor}'))
         if availability and availability != 'all':
             params.append(('availability', f'eq.{availability}'))
         if search and search.strip():
-            term = search.strip()
-            params.append(('or', f'(name.ilike.*{term}*,sku.ilike.*{term}*,description.ilike.*{term}*)'))
+            term = _literal_search(search)
+            params.append(('or', f'(name.imatch.{term},sku.imatch.{term},description.imatch.{term})'))
 
         resp = self._request('GET', '/products', params=params)
         if resp.status_code == 404:
@@ -505,7 +511,9 @@ class SupabaseRepository:
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('select', 'id,workspace_id,actor_id,intent,plan,status,created_at,approved_at'),
-            ('order', 'created_at.desc'),
+            ('order', 'created_at.desc,id.asc'),
+            ('limit', str(max(1, min(limit, 100)))),
+            ('offset', str(max(0, offset))),
         ]
         if actor_id:
             params.append(('actor_id', f'eq.{actor_id}'))
@@ -522,31 +530,23 @@ class SupabaseRepository:
         if to_iso:
             params.append(('created_at', f'lt.{to_iso}'))
 
-        has_search = bool(search and search.strip())
-        if not has_search:
-            params.append(('limit', str(max(1, min(limit, 100)))))
-            params.append(('offset', str(max(0, offset))))
-            resp = self._request('GET', '/runs', params=params, extra_headers={'Prefer': 'count=exact'})
-            resp.raise_for_status()
-            cr = resp.headers.get('content-range', '')
-            rows = [self._enrich_run_actor(r, directory) for r in resp.json()]
-            total = int(cr.split('/')[-1]) if '/' in cr and cr.split('/')[-1].isdigit() else len(rows)
-            return rows, total
-
-        params.append(('limit', '200'))
-        resp = self._request('GET', '/runs', params=params)
+        if search and search.strip():
+            folded = search.strip().casefold()
+            term = _literal_search(search)
+            filters = [f'intent->>raw_text.imatch.{term}', f'intent->>objective.imatch.{term}']
+            matching_actors = [
+                user_id for user_id, actor in directory.items()
+                if (actor_id is None or user_id == actor_id)
+                and (folded in actor['name'].casefold() or folded in actor['email'].casefold())
+            ]
+            if matching_actors:
+                filters.append(f'actor_id.in.({",".join(matching_actors)})')
+            params.append(('or', f'({",".join(filters)})'))
+        resp = self._request('GET', '/runs', params=params, extra_headers={'Prefer': 'count=exact'})
         resp.raise_for_status()
-        term = search.strip().lower()
-        all_rows = [self._enrich_run_actor(r, directory) for r in resp.json()]
-        matched = [
-            r for r in all_rows
-            if term in (r.get('intent', {}).get('raw_text') or '').lower()
-            or term in (r.get('intent', {}).get('objective') or '').lower()
-            or term in (r.get('actor_name') or '').lower()
-            or term in (r.get('actor_email') or '').lower()
-        ]
-        total = len(matched)
-        return matched[max(0, offset):max(0, offset) + max(1, min(limit, 100))], total
+        rows = [self._enrich_run_actor(row, directory) for row in resp.json()]
+        count = resp.headers.get('content-range', '').rsplit('/', 1)[-1]
+        return rows, int(count) if count.isdecimal() else len(rows)
 
     def list_runs(
         self,

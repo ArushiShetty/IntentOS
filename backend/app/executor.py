@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from app.auth import ActorContext, is_production_mode, require_write_role
-from app.intent import previous_calendar_month_bounds
+from app.intent import previous_calendar_month_bounds, report_csv_path
 from app.registry import SPEC_BY_NAME, compute_plan_hash
 from app.repository import DEMO_WORKSPACE_ID, DuplicateTicketError
 
@@ -478,7 +478,7 @@ def _execute_step(
         rep = bag.get('report') or {}
         d_from = rep.get('date_from', '')
         d_to = rep.get('date_to', '')
-        rep['csv_path'] = f'/reports/monthly.csv?from={d_from}&to={d_to}'
+        rep['csv_path'] = report_csv_path(d_from, d_to)
         return {'csv_ready': True, 'period_label': rep.get('period_label')}
 
     if action_name == 'fetch_selected_products':

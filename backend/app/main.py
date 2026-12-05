@@ -29,6 +29,7 @@ from app.intent import (
     StructuredIntent,
     interpret_intent,
     previous_calendar_month_bounds,
+    report_csv_path,
 )
 from app.ratelimit import SlidingWindowRateLimiter
 from app.registry import build_workflow_plan, compute_plan_hash
@@ -38,11 +39,28 @@ from app.supabase_repo import SupabaseRepository, is_supabase_configured
 load_dotenv()
 
 DEFAULT_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173'
+MAX_CSV_ROWS = 20_000
 
 
 def _parse_origins(raw: str | None) -> list[str]:
     value = (raw or '').strip() or DEFAULT_ORIGINS
     return [origin.strip() for origin in value.split(',') if origin.strip()]
+
+
+def _utc_report_bound(value: str) -> datetime:
+    try:
+        point = datetime.fromisoformat(value)
+    except ValueError:
+        # Older stored report URLs emitted a bare plus sign in UTC offsets.
+        timestamp, separator, offset = value.rpartition(' ')
+        if not separator or 'T' not in timestamp or len(offset) != 5 or offset[2] != ':':
+            raise
+        point = datetime.fromisoformat(f'{timestamp}+{offset}')
+    return (point.replace(tzinfo=timezone.utc) if point.tzinfo is None else point).astimezone(timezone.utc)
+
+
+def _csv_cell(value: str) -> str:
+    return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) or value.startswith(('\t', '\r', '\n')) else value
 
 
 class HealthResponse(BaseModel):
@@ -141,13 +159,20 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get('/health', response_model=HealthResponse)
     def health() -> HealthResponse:
+        production = is_production_mode()
+        if production and (
+            db_backend != 'supabase_postgres'
+            or not (os.getenv('SUPABASE_PUBLISHABLE_KEY') or '').strip()
+            or not (os.getenv('FRONTEND_ORIGIN') or '').strip()
+        ):
+            raise HTTPException(status_code=503, detail='Production authentication, database, or frontend origin is missing.')
         return HealthResponse(
             status='ok',
             phase='operational',
             execution_enabled=True,
             auth_mode='dev_fallback' if is_dev_auth_enabled() else 'supabase_jwt',
             database_backend=db_backend,
-            production_mode=is_production_mode(),
+            production_mode=production,
         )
 
     # --- Auth ---
@@ -201,7 +226,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         status_filter: str | None = Query(default=None, alias='status'),
         from_iso: str | None = Query(default=None, alias='from'),
         to_iso: str | None = Query(default=None, alias='to'),
-        search: str | None = Query(default=None),
+        search: str | None = Query(default=None, max_length=256, pattern=r'^[^\x00]*$'),
         unresolved_only: bool = Query(default=False),
         min_amount_minor: int | None = Query(default=None, ge=0),
         max_amount_minor: int | None = Query(default=None, ge=0),
@@ -241,7 +266,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.get('/tickets')
     def list_tickets(
         status_filter: str | None = Query(default=None, alias='status'),
-        search: str | None = Query(default=None),
+        search: str | None = Query(default=None, max_length=256, pattern=r'^[^\x00]*$'),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
         actor: ActorContext = Depends(get_actor),
@@ -327,10 +352,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get('/products')
     def list_products(
-        category: str | None = Query(default=None),
+        category: str | None = Query(default=None, max_length=128, pattern=r'^[^\x00]*$'),
         max_price_minor: int | None = Query(default=None, ge=0),
         availability: str | None = Query(default=None),
-        search: str | None = Query(default=None),
+        search: str | None = Query(default=None, max_length=256, pattern=r'^[^\x00]*$'),
         sort_by: str = Query(default='price_asc'),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
@@ -362,12 +387,17 @@ def create_app(db_path: str | None = None) -> FastAPI:
         to_iso: str | None,
         days: int | None,
     ) -> tuple[str, str, str]:
-        if from_iso and to_iso:
+        if from_iso is not None or to_iso is not None:
+            if not from_iso or not to_iso or days is not None:
+                raise HTTPException(status_code=422, detail='Provide both report dates, or use days on its own.')
             try:
-                end_dt = datetime.fromisoformat(to_iso[:10]).date() - timedelta(days=1)
-                return from_iso, to_iso, f'{from_iso[:10]} to {end_dt.isoformat()}'
-            except ValueError:
-                return from_iso, to_iso, f'{from_iso[:10]} to {to_iso[:10]}'
+                start, end = _utc_report_bound(from_iso), _utc_report_bound(to_iso)
+            except (ValueError, OverflowError) as exc:
+                raise HTTPException(status_code=422, detail='Report dates must be valid ISO dates or timestamps.') from exc
+            if start >= end:
+                raise HTTPException(status_code=422, detail='Report start date must be before the exclusive end date.')
+            end_day = (end - timedelta(microseconds=1)).date()
+            return start.isoformat(), end.isoformat(), f'{start.date()} to {end_day}'
         if days is not None:
             end_dt = datetime.now(timezone.utc)
             start_dt = end_dt - timedelta(days=days)
@@ -394,7 +424,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
             'currency': 'INR',
             'status_breakdown': summary.get('status_breakdown', {}),
             'failure_codes': summary.get('failure_codes', {}),
-            'csv_path': f'/reports/monthly.csv?from={date_from}&to={date_to}',
+            'csv_path': report_csv_path(date_from, date_to),
         }
 
     @app.get('/reports/monthly.csv')
@@ -405,26 +435,30 @@ def create_app(db_path: str | None = None) -> FastAPI:
         actor: ActorContext = Depends(get_actor),
     ) -> StreamingResponse:
         date_from, date_to, _ = _resolve_report_bounds(from_iso, to_iso, days)
-        txs: list[dict[str, Any]] = []
-        offset = 0
-        while True:
-            batch = repo.list_transactions(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200, offset=offset)
+        txs, count = repo.list_transactions_with_count(actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200)
+        if count > MAX_CSV_ROWS:
+            raise HTTPException(status_code=422, detail=f'This export exceeds {MAX_CSV_ROWS:,} rows. Select a smaller date range.')
+        while len(txs) < count:
+            batch, observed_count = repo.list_transactions_with_count(
+                actor.workspace_id, from_iso=date_from, to_iso=date_to, limit=200, offset=len(txs),
+            )
+            if observed_count > MAX_CSV_ROWS or len(txs) + len(batch) > MAX_CSV_ROWS:
+                raise HTTPException(status_code=422, detail=f'This export exceeds {MAX_CSV_ROWS:,} rows. Select a smaller date range.')
+            if observed_count != count or not batch:
+                raise HTTPException(status_code=409, detail='Report data changed during export. Generate the report again and retry.')
             txs.extend(batch)
-            if len(batch) < 200 or len(txs) >= 20000:
-                break
-            offset += 200
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(['reference', 'customer_label', 'amount_minor', 'amount_inr', 'currency', 'status', 'failure_code', 'ticket_status', 'created_at'])
         for tx in txs:
             writer.writerow([
-                tx['reference'],
-                tx['customer_label'],
+                _csv_cell(tx['reference']),
+                _csv_cell(tx['customer_label']),
                 tx['amount_minor'],
                 f"{tx['amount_minor'] / 100:.2f}",
                 tx['currency'],
                 tx['status'],
-                tx.get('failure_code') or '',
+                _csv_cell(tx.get('failure_code') or ''),
                 tx.get('ticket_status') or 'none',
                 tx['created_at'],
             ])
@@ -619,7 +653,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         actor_filter: str | None = Query(default=None, alias='actor_id'),
         source: str | None = Query(default=None),
         objective: str | None = Query(default=None),
-        search: str | None = Query(default=None),
+        search: str | None = Query(default=None, max_length=256, pattern=r'^[^\x00]*$'),
         from_iso: str | None = Query(default=None, alias='from'),
         to_iso: str | None = Query(default=None, alias='to'),
         limit: int = Query(default=20, ge=1, le=100),

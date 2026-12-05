@@ -261,6 +261,7 @@ def test_preapproval_scope_zero_eligible_noop_csv_and_recovery():
     assert 'succeeded_amount_minor' in report_data
     assert 'date_from' in report_data and 'date_to' in report_data
 
+    assert '%2B' in report_data['csv_path']
     csv_resp = client.get(report_data['csv_path'], headers=op_headers)
     assert csv_resp.status_code == 200
     assert 'text/csv' in csv_resp.headers['content-type']
@@ -798,7 +799,7 @@ def test_checkpoint_08_navigation_activity_actor_and_budget_variants():
 
     # A6: CSV row count & headers (amount_inr) match DB summary without 200-row truncation
     rep = client.get('/reports/monthly', headers=op_headers).json()
-    csv_resp = client.get(f'/reports/monthly.csv?from={rep["date_from"]}&to={rep["date_to"]}', headers=op_headers)
+    csv_resp = client.get(rep['csv_path'], headers=op_headers)
     assert csv_resp.status_code == 200
     csv_lines = [line for line in csv_resp.text.strip().splitlines() if line]
     assert 'amount_inr' in csv_lines[0]

@@ -1,7 +1,6 @@
 import { useGSAP } from '@gsap/react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import Lenis from 'lenis';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowRight } from 'lucide-react';
 
@@ -32,14 +31,13 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
   const servicesRef = useRef<HTMLElement>(null);
   const finalCtaRef = useRef<HTMLElement>(null);
   const navProgressRef = useRef<HTMLSpanElement>(null);
-  const lenisRef = useRef<Lenis | null>(null);
   const stuckRef = useRef(false);
   const heroScrollRef = useRef(0);
   const magneticCtaRef = useRef<HTMLButtonElement>(null);
 
   const [prefersReduced, setPrefersReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [desktopPointer, setDesktopPointer] = useState(() => window.matchMedia('(min-width: 860px) and (pointer: fine)').matches);
-  const useNativeScroll = prefersReduced || !desktopPointer;
+  const showLiveOrbit = desktopPointer && !prefersReduced;
 
   useEffect(() => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -57,7 +55,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     };
   }, []);
 
-  // Single unified RAF loop: Lenis smooth scroll on desktop fine-pointer, native scroll on mobile & reduced-motion
+  // Native scrolling drives the section progress without a continuous ticker.
   useEffect(() => {
     const syncScrollUi = (y: number) => {
       const next = y > 10;
@@ -73,40 +71,15 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       }
     };
 
-    if (useNativeScroll) {
-      const onNativeScroll = () => syncScrollUi(window.scrollY);
-      onNativeScroll();
-      window.addEventListener('scroll', onNativeScroll, { passive: true });
-      return () => window.removeEventListener('scroll', onNativeScroll);
-    }
-
-    const lenis = new Lenis({
-      duration: 0.72,
-      easing: (t) => 1 - Math.pow(1 - t, 3),
-      smoothWheel: true,
-      wheelMultiplier: 0.95,
-    });
-    lenisRef.current = lenis;
-
-    const onLenisScroll = ({ scroll }: { scroll: number }) => {
-      syncScrollUi(scroll);
-      ScrollTrigger.update();
-    };
-    lenis.on('scroll', onLenisScroll);
-    syncScrollUi(window.scrollY);
-
-    const tick = (time: number) => {
-      lenis.raf(time * 1000);
-    };
-    gsap.ticker.add(tick);
-
+    const onScroll = () => syncScrollUi(window.scrollY);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
     return () => {
-      lenis.off('scroll', onLenisScroll);
-      gsap.ticker.remove(tick);
-      lenis.destroy();
-      lenisRef.current = null;
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
     };
-  }, [useNativeScroll]);
+  }, []);
 
   // Pause Scene 5 orbital CSS motif whenever offscreen
   useEffect(() => {
@@ -290,28 +263,21 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
     }
   };
 
+  const scrollBehavior = prefersReduced ? 'auto' : 'smooth';
   const go = (id: string) => {
-    const target = document.getElementById(id);
-    if (!target) return;
-    if (lenisRef.current && !prefersReduced) {
-      const headerHeight = landingRef.current?.querySelector('.landing-nav')?.getBoundingClientRect().height ?? 0;
-      lenisRef.current.scrollTo(target, { offset: -headerHeight, duration: 0.85 });
-    } else {
-      target.scrollIntoView({ behavior: useNativeScroll ? 'auto' : 'smooth' });
-    }
+    document.getElementById(id)?.scrollIntoView({ behavior: scrollBehavior });
   };
-
-  const scrollToTop = () => {
-    if (lenisRef.current && !prefersReduced) {
-      lenisRef.current.scrollTo(0, { duration: 0.75 });
-    } else {
-      window.scrollTo({ top: 0, behavior: useNativeScroll ? 'auto' : 'smooth' });
-    }
-  };
+  const scrollToTop = () => window.scrollTo({ top: 0, behavior: scrollBehavior });
 
   const entryPath = isSignedIn ? '/app/overview' : '/login';
   const entryLabel = 'Enter the Intent Studio';
   const enter = () => onNavigate(entryPath);
+
+  const orbitStill = (
+    <div className="sculpture-stage">
+      <img className="orbit-still" src="/orbit-still.png" width="540" height="460" alt="" />
+    </div>
+  );
 
   return (
     <div ref={landingRef} className="landing">
@@ -322,13 +288,13 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       <header className={`landing-nav ${stuck ? 'is-stuck' : ''}`}>
         <Logo onClick={scrollToTop} />
         <nav aria-label="Primary sections">
-          <button type="button" onClick={() => go('problem')}>
+          <button type="button" className="landing-section-link" onClick={() => go('problem')}>
             Why
           </button>
-          <button type="button" onClick={() => go('how')}>
+          <button type="button" className="landing-section-link" onClick={() => go('how')}>
             How it works
           </button>
-          <button type="button" onClick={() => go('capabilities')}>
+          <button type="button" className="landing-section-link" onClick={() => go('capabilities')}>
             Services &amp; Trust
           </button>
           <div className="landing-entry-actions">
@@ -360,7 +326,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           </h1>
           <p className="tagline hero-stagger">Your goals. Not menus.</p>
           <p className="lede hero-stagger">
-            Describe what you want to accomplish. IntentOS computes the shortest valid workflow and makes it happen.
+            Describe what you want to do. IntentOS finds a valid workflow, runs it within your permissions, and shows what it verified.
           </p>
           <div className="hero-actions hero-stagger">
             <button
@@ -383,9 +349,11 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
         </div>
 
         <div className="hero-stage">
-          <Suspense fallback={<div className="sculpture-stage" aria-hidden="true" />}>
-            <OrbitalSculpture converge={converge} scrollProgressRef={heroScrollRef} />
-          </Suspense>
+          {showLiveOrbit ? (
+            <Suspense fallback={orbitStill}>
+              <OrbitalSculpture converge={converge} scrollProgressRef={heroScrollRef} />
+            </Suspense>
+          ) : orbitStill}
         </div>
 
         <button
@@ -407,6 +375,37 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
       {/* Scene 4: Connected Services */}
       <ServicesMapScene sectionRef={servicesRef} />
+
+      <section className="section scene-showcase" id="workflow" aria-labelledby="workflow-heading">
+        <div className="showcase-copy">
+          <p className="eyebrow">Inside Intent Studio</p>
+          <h2 id="workflow-heading">See what the plan can reuse.</h2>
+          <p className="sub">Start on Overview or with the exact payment already open. The same objective adapts to what the workspace can verify.</p>
+          <a className="showcase-link" href="#how">Trace the intent engine <ArrowRight size={15} aria-hidden="true" /></a>
+        </div>
+        <figure className="showcase-preview">
+          <figcaption>Illustrative workflow ? Payment investigation</figcaption>
+          <blockquote>Find why PAY-SYN-1001 failed.</blockquote>
+          <div className="showcase-compare">
+            <div>
+              <h3>From Overview</h3>
+              <p className="showcase-count">5 planned steps</p>
+              <ol>
+                <li>Fetch the payment</li>
+                <li>Check the linked ticket</li>
+                <li>Open Payments</li>
+                <li>Select the payment</li>
+                <li>Open payment detail</li>
+              </ol>
+            </div>
+            <div>
+              <h3>With the payment open</h3>
+              <p className="showcase-count">0 additional steps</p>
+              <p>The verified payment view already satisfies the goal.</p>
+            </div>
+          </div>
+        </figure>
+      </section>
 
       {/* Scene 5: Final CTA */}
       <section ref={finalCtaRef} className="section scene-cta" id="cta" aria-labelledby="final-cta-heading">
@@ -484,6 +483,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           <p className="eyebrow">Product</p>
           <a href="#problem">Convergence</a>
           <a href="#how">How it works</a>
+          <a href="#workflow">Workflow example</a>
           <a href="#capabilities">Services &amp; Trust</a>
         </nav>
         <nav aria-label="Footer workspace links">

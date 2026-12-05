@@ -1522,6 +1522,7 @@ export function App() {
                   onChange={(e) => setIntentQuery(e.target.value)}
                   placeholder="What do you want to do?"
                   aria-label="Global intent bar"
+                  enterKeyHint="go"
                   aria-busy={intentBusy}
                   disabled={intentBusy}
                 />

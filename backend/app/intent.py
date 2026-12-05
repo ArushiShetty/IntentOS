@@ -319,10 +319,22 @@ def _cached_gemini_call(
         return response.text or None
     except Exception as error:
         status = getattr(error, 'code', None)
+        message = str(getattr(error, 'message', '')).lower()
+        category = next(
+            (label for phrase, label in (
+                ('location is not supported', 'provider_location_rejected'),
+                ('free tier is not available', 'provider_free_tier_unavailable'),
+                ('api key not valid', 'provider_key_rejected'),
+                ('api key expired', 'provider_key_expired'),
+                ('response_schema', 'provider_schema_rejected'),
+            ) if phrase in message),
+            'unclassified',
+        )
         logger.warning(
-            'Gemini interpretation failed: error_type=%s http_status=%s',
+            'Gemini interpretation failed: error_type=%s http_status=%s category=%s',
             type(error).__name__,
             status if isinstance(status, int) else 'unavailable',
+            category,
         )
         return None
 

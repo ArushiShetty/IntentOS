@@ -33,7 +33,7 @@ const RINGS = [
 
 function detectAdaptiveQuality(compact: boolean): { lowPower: boolean; maxDpr: number; ringCount: number } {
   if (typeof navigator === 'undefined') {
-    return { lowPower: false, maxDpr: compact ? 1.25 : 1.35, ringCount: RINGS.length };
+    return { lowPower: false, maxDpr: compact ? 1.1 : 1.2, ringCount: RINGS.length };
   }
   const cores = navigator.hardwareConcurrency || 8;
   const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8;
@@ -41,8 +41,8 @@ function detectAdaptiveQuality(compact: boolean): { lowPower: boolean; maxDpr: n
   const lowPower = cores <= 4 || mem <= 4 || isNarrow;
   return {
     lowPower,
-    maxDpr: lowPower ? 1.1 : compact ? 1.25 : 1.35,
-    ringCount: compact ? 6 : RINGS.length,
+    maxDpr: lowPower ? 1.1 : compact ? 1.1 : 1.2,
+    ringCount: compact || lowPower ? 6 : RINGS.length,
   };
 }
 
@@ -188,8 +188,8 @@ function Scene({
   const elapsedRef = useRef(0);
   const geometries = useMemo(
     () => ({
-      outer: new THREE.TorusGeometry(1.06, 0.043, lowPower ? 16 : 22, lowPower ? 72 : 108),
-      inner: new THREE.TorusGeometry(0.93, 0.036, lowPower ? 14 : 20, lowPower ? 64 : 96),
+      outer: new THREE.TorusGeometry(1.06, 0.043, lowPower ? 12 : 18, lowPower ? 60 : 88),
+      inner: new THREE.TorusGeometry(0.93, 0.036, lowPower ? 12 : 16, lowPower ? 56 : 80),
     }),
     [lowPower],
   );
@@ -280,6 +280,30 @@ function Fallback({ compact }: { compact?: boolean }) {
   );
 }
 
+function RenderBudget({ active, onReady, onOverBudget }: { active: boolean; onReady: () => void; onOverBudget: () => void }) {
+  const ready = useRef(false);
+  const samples = useRef({ warmup: 0, slow: 0 });
+  useEffect(() => {
+    samples.current = { warmup: 0, slow: 0 };
+  }, [active]);
+
+  useFrame((_, delta) => {
+    if (!ready.current) {
+      ready.current = true;
+      onReady();
+    }
+    if (!active) return;
+    if (samples.current.warmup < 6) {
+      samples.current.warmup += 1;
+      return;
+    }
+    samples.current.slow = delta > 0.05 ? samples.current.slow + 1 : 0;
+    if (samples.current.slow === 8) onOverBudget();
+  });
+
+  return null;
+}
+
 export function OrbitalSculpture({
   compact = false,
   converge = false,
@@ -289,7 +313,8 @@ export function OrbitalSculpture({
   converge?: boolean;
   scrollProgressRef?: MutableRefObject<number>;
 }) {
-  const [webgl, setWebgl] = useState(true);
+  const [webgl, setWebgl] = useState(false);
+  const [webglReady, setWebglReady] = useState(false);
   const [inView, setInView] = useState(true);
   const [tabVisible, setTabVisible] = useState(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -304,8 +329,9 @@ export function OrbitalSculpture({
   useEffect(() => {
     try {
       const c = document.createElement('canvas');
-      const gl = c.getContext('webgl2') || c.getContext('webgl');
+      const gl = c.getContext('webgl2', { failIfMajorPerformanceCaveat: true });
       setWebgl(Boolean(gl));
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
     } catch {
       setWebgl(false);
     }
@@ -359,6 +385,9 @@ export function OrbitalSculpture({
       }}
     >
       <div className="sculpture-glow" aria-hidden="true" />
+      {!compact && (!webgl || !webglReady) && (
+        <img className="orbit-still orbit-still-overlay" src="/orbit-still.png" width="540" height="460" alt="" />
+      )}
       {webgl ? (
         <Canvas
           frameloop={activeLoop ? 'always' : 'demand'}
@@ -383,6 +412,7 @@ export function OrbitalSculpture({
             canvas.addEventListener('webglcontextrestored', onRestored, { once: true });
           }}
         >
+          <RenderBudget active={activeLoop} onReady={() => setWebglReady(true)} onOverBudget={() => setWebgl(false)} />
           <Suspense fallback={null}>
             <Scene
               mode={converge ? 'converge' : mode}
@@ -395,7 +425,7 @@ export function OrbitalSculpture({
           </Suspense>
         </Canvas>
       ) : (
-        <Fallback compact={compact} />
+        compact && <Fallback compact />
       )}
     </div>
   );

@@ -3725,3 +3725,159 @@ img {
   gap: 12px;
   margin-bottom: 16px;
 }
+
+
+.orbit-still {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.scene-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: clamp(24px, 5vw, 88px);
+}
+
+.showcase-copy h2 {
+  max-width: 14ch;
+  text-wrap: balance;
+}
+
+.showcase-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--iris);
+  text-underline-offset: 4px;
+}
+
+.showcase-preview {
+  margin: 0;
+  padding: clamp(18px, 3.5vw, 38px);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+}
+
+.showcase-preview figcaption {
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.showcase-preview blockquote {
+  margin: 12px 0 22px;
+  font-size: clamp(18px, 2.1vw, 28px);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.showcase-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.showcase-compare h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.showcase-compare p {
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+
+.showcase-compare .showcase-count {
+  color: var(--iris);
+  font-weight: 600;
+}
+
+.showcase-compare ol {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.shell :is(input, textarea):focus-visible {
+  outline: 2px solid var(--iris);
+  outline-offset: 2px;
+}
+
+.shell .table td {
+  transition: background-color 180ms ease;
+}
+
+.shell :is(.detail-dock, .compare-table, .inspector-callout) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .hero .sculpture-stage {
+    height: clamp(205px, 54vw, 380px);
+  }
+
+  .scene-showcase {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    visibility: hidden;
+    transition: transform 250ms ease, visibility 0s linear 250ms;
+  }
+
+  .sidebar.open {
+    visibility: visible;
+    transition-delay: 0s;
+  }
+
+  .nav-list button {
+    min-height: 44px;
+  }
+
+  .nav-list {
+    --nav-row: 44px;
+  }
+}
+
+@media (max-width: 600px) {
+  .landing-nav nav > .landing-section-link {
+    display: none;
+  }
+
+  .landing-nav nav button {
+    min-height: 44px;
+  }
+
+  .landing .section[id] {
+    scroll-margin-top: 78px;
+  }
+
+  .intent-row input {
+    font-size: 16px;
+  }
+
+  .shell :is(.objective-reference-chip, .objective-reference-clear) {
+    min-height: 32px;
+  }
+}
+
+@media (max-width: 390px) {
+  .showcase-compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.orbit-still-overlay {
+  position: absolute;
+  inset: 0;
+}

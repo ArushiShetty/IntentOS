@@ -4,7 +4,7 @@ IntentOS is an intent-driven workspace for **SpectoV National Hackathon 2026 (SN
 
 - [Open IntentOS](https://intentos-snh26.vercel.app)
 - [Backend health](https://intentos-snh26-api.onrender.com/health)
-- [Deployed source commit](https://github.com/ArushiShetty/IntentOS/commit/12573b4349486a85c04407d7ed15f306358cf9ee)
+- [Deployed source commit](https://github.com/ArushiShetty/IntentOS/commit/0c225d1b64dd73d8c37dd4a32a7531c15418b449)
 
 ## Evaluator access
 
@@ -51,7 +51,7 @@ npm run dev
 
 ## Hosting and known limitations
 
-Vercel Hobby serves the frontend. Render Free runs the backend and may sleep after inactivity, so allow the first request to warm up before a demo. Tested production paraphrases used deterministic fallback even though the same structured Gemini requests succeeded locally. The supported deterministic objectives above provide a reliable demo path. The designated evaluator should complete a fresh-session sign-in before submission.
+Vercel Hobby serves the frontend. Render Free runs the backend and may sleep after inactivity, so allow the first request to warm up before a demo. Gemini rejects the Render-hosted requests with HTTP 400 for the request location. The tested production paraphrases used deterministic fallback. The same structured requests succeeded locally. The supported deterministic objectives above provide a reliable demo path. The designated evaluator should complete a fresh-session sign-in before submission.
 
 ## AI assistance
 

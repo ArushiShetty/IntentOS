@@ -38,7 +38,7 @@ const STAGES: EngineStage[] = [
     index: '03',
     title: 'Authorize',
     summary: 'Authorization is always enforced server-side against your workspace role.',
-    detail: 'Only human approval is skipped for permitted read-only actions; writes wait for confirmation.',
+    detail: 'Permitted reads proceed directly. Writes show the exact affected records and require approval.',
     technicalNote: 'Per-request JWT & membership role verification with exact-scope approval hashes.',
     activeNodeIds: ['planner', 'policy'],
     badge: 'Role & approval gate',
@@ -80,13 +80,6 @@ export function IntentEngineScene({ sectionRef, activeStage: controlledStage, on
   const select = (idx: number) => {
     setLocalStage(idx);
     onStageSelect?.(idx);
-  };
-
-  const handleCardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'mouse') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(1)}px`);
-    e.currentTarget.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(1)}px`);
   };
 
   // Isolate stage scroll updates inside IntentEngineScene so parent LandingPage never re-renders on scroll
@@ -163,7 +156,7 @@ export function IntentEngineScene({ sectionRef, activeStage: controlledStage, on
         </div>
 
         <div className="engine-sticky">
-          <div className="engine-graph-card spotlight-surface" onPointerMove={handleCardPointerMove}>
+          <div className="engine-graph-card">
             <div className="engine-graph-top">
               <span className="eyebrow">Active stage · {stage.index} {stage.title}</span>
               <span className="pill iris">{stage.badge}</span>

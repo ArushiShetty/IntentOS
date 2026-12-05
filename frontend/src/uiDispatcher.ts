@@ -93,7 +93,7 @@ export function dispatchUiActions(
         const svc = typeof p.service === 'string' ? p.service : '';
         const targetPath = ALLOWED_SERVICES[svc];
         if (targetPath) {
-          handlers.navigate(targetPath);
+          if (finalRoute !== targetPath) handlers.navigate(targetPath);
           finalRoute = targetPath;
           confirmedActions.push('NAVIGATE_TO_SERVICE');
         }

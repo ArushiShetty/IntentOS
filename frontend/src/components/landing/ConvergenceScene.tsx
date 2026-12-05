@@ -178,6 +178,14 @@ export function ConvergenceScene({ sectionRef }: ConvergenceSceneProps) {
           </div>
         </div>
       </div>
+      <figure className="convergence-reuse" id="plan-reuse">
+        <figcaption>
+          <span>Verified payment example</span>
+          <strong>Find why PAY-SYN-1001 failed.</strong>
+        </figcaption>
+        <p><strong>5 steps</strong><span>From Overview</span></p>
+        <p><strong>0 additional steps</strong><span>With that payment already open</span></p>
+      </figure>
     </section>
   );
 }

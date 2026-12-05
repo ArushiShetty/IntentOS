@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowRight,
   ChevronLeft,
   Command,
   FileBarChart,
@@ -62,6 +63,7 @@ import type {
   WorkspaceMember,
 } from './types';
 import { Logo } from './ui/Logo';
+import { PointerGlow } from './ui/PointerGlow';
 import { dispatchUiActions, type UiDispatchHandlers } from './uiDispatcher';
 
 const NAV_ITEMS: { id: NavTab; label: string; path: string; icon: typeof Home }[] = [
@@ -74,10 +76,9 @@ const NAV_ITEMS: { id: NavTab; label: string; path: string; icon: typeof Home }[
 ];
 
 const OVERVIEW_SUGGESTIONS = [
-  { label: 'Failed payments', prompt: 'Show failed payments.' },
-  { label: 'Open support tickets', prompt: 'Show open support tickets.' },
-  { label: 'Monthly report', prompt: "Prepare a report using last month's data." },
-  { label: 'My activity', prompt: 'Show my activity today.' },
+  { label: 'Investigate a payment', prompt: 'Show failed payments.', hint: 'Payments', icon: Wallet },
+  { label: 'Compare three products', prompt: 'Compare three products.', hint: 'Products', icon: Package },
+  { label: 'Prepare a monthly report', prompt: "Prepare a report using last month's data.", hint: 'Reports', icon: FileBarChart },
 ];
 
 type DisplayReference = ObjectiveReference & { label: string };
@@ -118,7 +119,7 @@ function getContextualSuggestions(
     return suggestions;
   }
   if (tab === 'products' && selectedProductCount >= 2 && referenceEnabled) {
-    return ['Compare these products by price.'];
+    return [selectedProductCount === 3 ? 'Compare these three products.' : 'Compare these two products.'];
   }
   if (tab === 'reports') {
     return hasReport && referenceEnabled
@@ -1316,6 +1317,16 @@ export function App() {
     ? txList.find((payment) => payment.id === selectedTransaction.id) ?? selectedTransaction
     : null;
   const availableSelectionCount = prodList.filter((product) => selectedProductIds.includes(product.id)).length;
+  const overviewSuggestions = OVERVIEW_SUGGESTIONS.map((suggestion) => {
+    if (suggestion.hint === 'Payments' && currentPayment?.status === 'failed') {
+      return { ...suggestion, prompt: 'Find why ' + currentPayment.reference + ' failed.' };
+    }
+    if (session.workspace_id === '00000000-0000-4000-8000-000000000001') {
+      if (suggestion.hint === 'Payments') return { ...suggestion, prompt: 'Find why PAY-SYN-1001 failed.' };
+      if (suggestion.hint === 'Products') return { ...suggestion, prompt: 'Compare three laptops under INR 80,000.' };
+    }
+    return suggestion;
+  });
   const contextualSuggestions = getContextualSuggestions(
     activeTab, session.role, currentPayment, selectedTicket, availableSelectionCount, Boolean(report), referenceEnabled,
   );
@@ -1347,6 +1358,7 @@ export function App() {
 
   return (
     <div className={`shell ${collapsed ? 'collapsed' : ''}`}>
+      <PointerGlow />
       <div className={`scrim ${mobileNav ? 'open' : ''}`} onClick={() => setMobileNav(false)} />
 
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
@@ -1466,7 +1478,7 @@ export function App() {
               <div className="inspector-head">
                 <div className="intent-console-title">
                   {compactConsole && <StudioOrbit lifecycle={lifecycle} />}
-                  <span className="eyebrow">{compactConsole ? 'Intent Console' : 'Run a workflow'}</span>
+                  <span className="eyebrow">Intent Console</span>
                 </div>
                 <div className="console-context-tools">
                   <span className="console-context-note mono" data-testid="console-context-indicator">
@@ -1513,7 +1525,7 @@ export function App() {
                   void launchIntent(intentQuery);
                 }}
               >
-                <LayoutGrid size={16} />
+                <LayoutGrid size={16} aria-hidden="true" />
                 <input
                   ref={intentInputRef}
                   type="text"
@@ -1554,9 +1566,11 @@ export function App() {
 
               {!compactConsole ? (
                 <div className="chips overview-suggestions" role="group" aria-label="Suggested workflows">
-                  {OVERVIEW_SUGGESTIONS.map(({ label, prompt }) => (
-                    <button key={prompt} type="button" title={prompt} disabled={intentBusy} onClick={() => suggestIntent(prompt)}>
-                      {label}
+                  {overviewSuggestions.map(({ label, prompt, hint, icon: Icon }) => (
+                    <button key={hint} type="button" title={prompt} disabled={intentBusy} onClick={() => suggestIntent(prompt)}>
+                      <Icon size={16} aria-hidden="true" />
+                      <span><small>{hint}</small><strong>{label}</strong></span>
+                      <ArrowRight size={14} aria-hidden="true" />
                     </button>
                   ))}
                 </div>

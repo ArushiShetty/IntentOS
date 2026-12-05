@@ -1,12 +1,8 @@
 import { useState, type RefObject } from 'react';
 import {
   Activity,
-  CheckCircle2,
   FileBarChart,
-  History,
-  LockKeyhole,
   Package,
-  ShieldCheck,
   Ticket,
   Wallet,
 } from 'lucide-react';
@@ -87,12 +83,6 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
   const activeService = SERVICES.find((s) => s.id === selectedId) || SERVICES[1];
   const ActiveIcon = activeService.icon;
 
-  const handleDetailPointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    if (e.pointerType !== 'mouse') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(1)}px`);
-    e.currentTarget.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(1)}px`);
-  };
 
   return (
     <section
@@ -103,9 +93,9 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
     >
       <div className="scene-header-grid">
         <div>
-          <p className="eyebrow">03 · Connected workspace services</p>
+          <p className="eyebrow">03 · Connected workspace modules</p>
           <h2 id="services-heading" className="masked-heading">
-            <span className="mask-clip"><span className="mask-line">Five services,</span></span>
+            <span className="mask-clip"><span className="mask-line">Five modules,</span></span>
             <span className="mask-clip"><span className="mask-line">one action contract.</span></span>
           </h2>
         </div>
@@ -175,7 +165,7 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
           })}
         </div>
 
-        <aside className="service-map-detail spotlight-surface" aria-live="polite" onPointerMove={handleDetailPointerMove}>
+        <aside className="service-map-detail" aria-live="polite">
           <div className="service-detail-head">
             <span className="pill iris">
               <ActiveIcon size={13} aria-hidden="true" /> {activeService.name}
@@ -188,7 +178,7 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
             <span className="eyebrow">Registered actions · {activeService.route}</span>
             <code className="mono">{activeService.actions}</code>
           </div>
-          <div className="service-selector-pills" role="group" aria-label="Select service details">
+          <div className="service-selector-pills" role="group" aria-label="Select module details">
             {SERVICES.map((svc) => (
               <button
                 key={svc.id}
@@ -203,28 +193,6 @@ export function ServicesMapScene({ sectionRef }: ServicesMapSceneProps) {
         </aside>
       </div>
 
-      <div className="trust" style={{ marginTop: 40 }}>
-        <article>
-          <LockKeyhole size={16} aria-hidden="true" />
-          <h3>Permission-aware</h3>
-          <p>Every action is validated server-side against your authenticated workspace role.</p>
-        </article>
-        <article>
-          <ShieldCheck size={16} aria-hidden="true" />
-          <h3>Exact-scope approval</h3>
-          <p>Writes present exact target records and counts for review before execution.</p>
-        </article>
-        <article>
-          <CheckCircle2 size={16} aria-hidden="true" />
-          <h3>Verified outcomes</h3>
-          <p>Server data and client UI state are checked independently before finishing.</p>
-        </article>
-        <article>
-          <History size={16} aria-hidden="true" />
-          <h3>Safe recovery &amp; audit</h3>
-          <p>Transient interruptions retry safely while objectives and actors persist in Activity.</p>
-        </article>
-      </div>
     </section>
   );
 }

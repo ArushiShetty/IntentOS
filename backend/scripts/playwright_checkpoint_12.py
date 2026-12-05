@@ -29,6 +29,8 @@ def verify(screenshots: Path) -> None:
         page.goto(WEB + '/login')
         page.get_by_role('button', name='Priya Nair (Operator) operator', exact=True).click()
         expect(page).to_have_url(WEB + '/app/overview')
+        page.screenshot(path=screenshots / 'overview-desktop.png')
+        page.locator('.overview-stage').screenshot(path=screenshots / 'studio-desktop.png')
         field = page.get_by_role('textbox', name='Global intent bar')
 
         def submit(prompt: str) -> None:
@@ -40,6 +42,31 @@ def verify(screenshots: Path) -> None:
         detail = page.get_by_test_id('transaction-detail-panel')
         expect(detail).to_have_attribute('data-record-reference', 'PAY-SYN-1002')
         expect(page.get_by_role('button', name='Payment: PAY-SYN-1002', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Run intent')).to_be_enabled()
+        field.scroll_into_view_if_needed()
+        page.evaluate('''() => {
+            window.destinationProbe = { calls: [], y: scrollY, url: location.href };
+            for (const [object, name] of [
+                [window, 'scrollTo'], [Element.prototype, 'scrollIntoView'], [history, 'pushState'],
+            ]) {
+                const original = object[name];
+                object[name] = function (...args) {
+                    window.destinationProbe.calls.push(name);
+                    return original.apply(this, args);
+                };
+            }
+        }''')
+        field.click()
+        expect(field).to_be_focused()
+        field.fill('')
+        field.press_sequentially('Show its related support ticket.')
+        expect(field).to_have_value('Show its related support ticket.')
+        expect(field).to_be_focused()
+        assert page.evaluate('''() => destinationProbe.calls.length === 0 &&
+            scrollY === destinationProbe.y && location.href === destinationProbe.url''')
+        expect(detail).to_have_attribute('data-record-reference', 'PAY-SYN-1002')
+        expect(page.get_by_role('button', name='Payment: PAY-SYN-1002', exact=True)).to_be_visible()
+        print('PASS completed payment destination leaves focus, scroll and context intact while typing')
         page.get_by_role('button', name='Clear objective context').click()
         expect(page.get_by_role('button', name='Use context', exact=True)).to_have_attribute('aria-pressed', 'false')
         submit('Show its related support ticket.')
@@ -82,6 +109,7 @@ def verify(screenshots: Path) -> None:
         assert viewer.evaluate('document.documentElement.scrollWidth <= innerWidth')
         expect(viewer.get_by_role('button', name='References on', exact=True)).to_be_visible()
         viewer.locator('.intent-console').screenshot(path=screenshots / '05-mobile-context.png')
+        viewer.screenshot(path=screenshots / 'studio-mobile.png')
         viewer_field = viewer.get_by_role('textbox', name='Global intent bar')
         viewer_field.fill('Open the ticket linked to PAY-SYN-1002.')
         viewer_field.press('Enter')

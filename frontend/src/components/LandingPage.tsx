@@ -102,23 +102,29 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       if (prefersReduced || !landingRef.current) return;
 
       // Scene 1: Coordinated hero masked headline & supporting copy (overlapping timings, immediately interactive)
-      gsap.from('.hero .hero-mask-span', {
+      const entrance = gsap.timeline();
+      entrance.from('.hero .hero-mask-span', {
         yPercent: 104,
         duration: 0.76,
         stagger: 0.085,
         ease: 'power3.out',
         force3D: true,
         clearProps: 'transform',
-      });
-
-      gsap.from('.hero .hero-stagger', {
-        y: 10,
-        duration: 0.45,
-        stagger: 0.06,
-        delay: 0.12,
-        ease: 'power2.out',
-        force3D: true,
-        clearProps: 'transform',
+      }, 0);
+      entrance
+        .from('.landing-nav > :is(nav, .brand)', { opacity: 0.55, y: -5, duration: 0.40, clearProps: 'opacity,transform' }, 0)
+        .from('.hero .hero-stagger', {
+          y: 10, opacity: 0.25, duration: 0.48, stagger: 0.07,
+          ease: 'power2.out', clearProps: 'opacity,transform',
+        }, 0.16)
+        .from('.hero-stage', {
+          scale: 0.94, y: 14, opacity: 0.38, duration: 0.78,
+          ease: 'power2.out', clearProps: 'opacity,transform',
+        }, 0.06)
+        .from('.hero-ambient', { opacity: 0.12, duration: 0.95, clearProps: 'opacity' }, 0);
+      gsap.from('.site-footer > *', {
+        y: 8, opacity: 0.45, duration: 0.38, stagger: 0.06, clearProps: 'opacity,transform',
+        scrollTrigger: { trigger: '.site-footer', start: 'top 94%', once: true },
       });
 
       // Single hero transform parallax synced with sculptural rotation
@@ -376,37 +382,6 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
       {/* Scene 4: Connected Services */}
       <ServicesMapScene sectionRef={servicesRef} />
 
-      <section className="section scene-showcase" id="workflow" aria-labelledby="workflow-heading">
-        <div className="showcase-copy">
-          <p className="eyebrow">Inside Intent Studio</p>
-          <h2 id="workflow-heading">See what the plan can reuse.</h2>
-          <p className="sub">Start on Overview or with the exact payment already open. The same objective adapts to what the workspace can verify.</p>
-          <a className="showcase-link" href="#how">Trace the intent engine <ArrowRight size={15} aria-hidden="true" /></a>
-        </div>
-        <figure className="showcase-preview">
-          <figcaption>Illustrative workflow &middot; Payment investigation</figcaption>
-          <blockquote>Find why PAY-SYN-1001 failed.</blockquote>
-          <div className="showcase-compare">
-            <div>
-              <h3>From Overview</h3>
-              <p className="showcase-count">5 planned steps</p>
-              <ol>
-                <li>Fetch the payment</li>
-                <li>Check the linked ticket</li>
-                <li>Open Payments</li>
-                <li>Select the payment</li>
-                <li>Open payment detail</li>
-              </ol>
-            </div>
-            <div>
-              <h3>With the payment open</h3>
-              <p className="showcase-count">0 additional steps</p>
-              <p>The verified payment view already satisfies the goal.</p>
-            </div>
-          </div>
-        </figure>
-      </section>
-
       {/* Scene 5: Final CTA */}
       <section ref={finalCtaRef} className="section scene-cta" id="cta" aria-labelledby="final-cta-heading">
         <div className="cta-grid">
@@ -483,7 +458,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           <p className="eyebrow">Product</p>
           <a href="#problem">Convergence</a>
           <a href="#how">How it works</a>
-          <a href="#workflow">Workflow example</a>
+          <a href="#plan-reuse">Workflow example</a>
           <a href="#capabilities">Services &amp; Trust</a>
         </nav>
         <nav aria-label="Footer workspace links">

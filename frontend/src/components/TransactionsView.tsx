@@ -55,7 +55,6 @@ export function TransactionsView({
   const [summary, setSummary] = useState('');
   const [creating, setCreating] = useState(false);
   const [feedback, setFeedback] = useState<{ txId: string; kind: 'success' | 'danger'; text: string } | null>(null);
-  const selectedRowRef = useRef<HTMLTableRowElement | null>(null);
   const closeDrawerRef = useRef<HTMLButtonElement | null>(null);
   const activeTxIdRef = useRef<string | null>(null);
 
@@ -90,21 +89,16 @@ export function TransactionsView({
     }
   }, [activeTx?.id, activeTx?.ticket_id]);
 
+  const openPaymentId = detailOpen ? activeTx?.id : undefined;
   useEffect(() => {
-    if (activeTx?.id && selectedRowRef.current) {
-      const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      selectedRowRef.current.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
-    }
-  }, [activeTx?.id]);
+    if (openPaymentId) closeDrawerRef.current?.focus({ preventScroll: true });
+  }, [openPaymentId]);
 
-  // Focus & Escape key management for Payment Detail drawer
+  // Refresh the Escape handler without moving focus on every render.
   useEffect(() => {
     if (!detailOpen || !activeTx) return;
-    closeDrawerRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onSelectTransaction(activeTx, false);
-      }
+      if (e.key === 'Escape') onSelectTransaction(activeTx, false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -274,7 +268,6 @@ export function TransactionsView({
                     return (
                       <tr
                         key={tx.id}
-                        ref={isSelected ? selectedRowRef : undefined}
                         data-testid={`tx-row-${tx.reference}`}
                         className={isSelected ? 'selected selected-row hit' : undefined}
                         onClick={() => handleRowClick(tx)}

@@ -156,22 +156,36 @@ export function scheduleDestinationFocus(
   let frame = 0;
   let clearTimer: number | null = null;
 
+  const removeInteractionListeners = () => {
+    window.removeEventListener('wheel', stopPendingMovement);
+    window.removeEventListener('pointerdown', stopPendingMovement);
+    document.removeEventListener('focusin', onFocus);
+  };
+
   const stop = () => {
     disposed = true;
     window.cancelAnimationFrame(frame);
     if (clearTimer !== null) window.clearTimeout(clearTimer);
-    window.removeEventListener('wheel', onUserScroll);
-    window.removeEventListener('touchstart', onUserScroll);
+    removeInteractionListeners();
   };
 
-  const onUserScroll = () => {
-    if (!clearTimer) stop();
-  };
+  function stopPendingMovement() {
+    if (frame !== 0) stop();
+  }
 
-  window.addEventListener('wheel', onUserScroll, { passive: true, once: true });
-  window.addEventListener('touchstart', onUserScroll, { passive: true, once: true });
+  function onFocus(event: FocusEvent) {
+    if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) {
+      stopPendingMovement();
+    }
+  }
+
+  window.addEventListener('wheel', stopPendingMovement, { passive: true });
+  window.addEventListener('pointerdown', stopPendingMovement, { passive: true });
+  document.addEventListener('focusin', onFocus);
 
   const execute = () => {
+    frame = 0;
+    removeInteractionListeners();
     if (disposed || options.isCancelled()) {
       stop();
       return;
@@ -197,10 +211,7 @@ export function scheduleDestinationFocus(
     if (!isComfortablyInViewport(primary, clearance)) {
       const rect = primary.getBoundingClientRect();
       const targetTop = Math.max(0, window.scrollY + rect.top - clearance);
-      window.scrollTo({
-        top: targetTop,
-        behavior: reducedMotion ? 'auto' : 'smooth',
-      });
+      window.scrollTo({ top: targetTop, behavior: 'instant' });
     }
 
     clearDestinationHighlights(document);

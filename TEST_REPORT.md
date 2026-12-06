@@ -124,6 +124,15 @@ During Checkpoint 17, the Singapore backend returned a Gemini location error. Tw
 - Render?s existing Singapore backend at `dep-dca76ch7lnhs73aihnfg` and Vercel deployment `dpl_2qWqP5XUcw8btUEm9tGigGhK8Pyq` remain available for rollback. Rollback restores the production `VITE_API_URL` to the Singapore backend and reassigns the public alias to the prior deployment. The alias was assigned directly after Vercel?s automatic assignment left it on Singapore.
 
 
-## Read-only ticket count verification
+## Historical ticket count discrepancy
 
-An exact count of synthetic evaluator tickets returned **198 matching tickets** for the default queue and **133 matching open tickets**. The released `fetch_tickets` workflow returned 50 rows for each objective, and the inspector receipt labels that fetched row count as the number matching the filter. The Support view itself labels its count as page rows. The read-only check used hosted GET requests without adding workflow runs or changing evaluator data.
+Before the receipt correction, an exact count of synthetic evaluator tickets returned **198 matching tickets** for the default queue and **133 matching open tickets**. The released `fetch_tickets` workflow returned 50 rows for each objective, and the inspector receipt labeled that fetched row count as the number matching the filter. The Support view itself labels its count as page rows. The read-only check used hosted GET requests without adding workflow runs or changing evaluator data.
+
+
+## Final receipt count correction
+
+Oregon Render deployment `dep-dcaeo597lnhs73b9eolg` and Vercel deployment `dpl_5LrRt23rYWhmXEMet2Wco9gnpUTn` serve source `71ae8254ed0d3d8af3f3ceb435e68ece57ea7beb` at the existing public URLs. The preceding Oregon and Singapore deployments remain available for rollback.
+
+- The production API and public browser verified 52 authorized open tickets with 50 rows returned and 104 authorized failed payments with 100 rows returned. These were disposable records. A different workspace was rejected, and its rows were excluded. The second-page checks returned 2 tickets and 4 payments. Fixtures and the temporary viewer were removed.
+- The failed payment paraphrase still returned `parser_source=gemini` through the public frontend. Products reports the number actually compared, and Activity already uses its authorized matching total.
+- The targeted backend suite passed 97 tests, including same-filter count and page queries, selected-ticket scope, and workspace isolation. TypeScript, the production build, and the two deployed browser receipts passed.

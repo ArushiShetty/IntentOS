@@ -6,8 +6,8 @@ IntentOS is an intent-driven workspace for **SpectoV National Hackathon 2026 (SN
 
 - [Open IntentOS](https://intentos-snh26.vercel.app)
 - [Oregon backend health](https://intentos-snh26-api-oregon.onrender.com/health)
-- [Deployed frontend source](https://github.com/ArushiShetty/IntentOS/commit/a4d952ee01ae3cbaebb1da12236aa1cce3d1274e)
-- [Deployed backend source](https://github.com/ArushiShetty/IntentOS/commit/c88c0e2b90c4184df2530ef154454038654b3a39)
+- [Deployed frontend source](https://github.com/ArushiShetty/IntentOS/commit/71ae8254ed0d3d8af3f3ceb435e68ece57ea7beb)
+- [Deployed backend source](https://github.com/ArushiShetty/IntentOS/commit/71ae8254ed0d3d8af3f3ceb435e68ece57ea7beb)
 
 ## Evaluator access
 
@@ -80,7 +80,7 @@ npm run dev
 
 ## Hosting and known limitations
 
-Vercel Hobby serves the frontend and Render Free in Oregon serves the API. The backend may sleep after inactivity, so allow the first request to warm up before a demo. Production verified five unfamiliar read-only objectives through Gemini and confirmed Gemini interpretation in the live browser. Deterministic interpretation remains available. Support workflow receipts count up to 50 fetched tickets and can understate the full matching total. The submission owner confirmed the designated operator signed in from incognito. Share evaluator credentials privately.
+Vercel Hobby serves the frontend and Render Free in Oregon serves the API. The backend may sleep after inactivity, so allow the first request to warm up before a demo. Production verified five unfamiliar read-only objectives through Gemini and confirmed Gemini interpretation in the live browser. Deterministic interpretation remains available. Support and Payments workflow receipts report the full authorized matching total and label how many rows the workflow returned. The submission owner confirmed the designated operator signed in from incognito. Share evaluator credentials privately.
 
 ## AI assistance
 

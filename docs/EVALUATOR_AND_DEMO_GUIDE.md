@@ -39,7 +39,7 @@ Use the operator for steps 1?5 and a separate viewer session for step 6. Open th
 | 5 | `Create support tickets for failed payments without tickets in the last 7 days.` | Review the exact scope and select **Cancel**. Eligibility changes as records age or get ticketed. A zero-result preview requires no write; the nonempty cancel path was verified with disposable fixtures. |
 | 6 | `Create support tickets for failed payments without tickets in the last 7 days.` | Sign in as the viewer and show the read-only denial. |
 
-Support lists are paginated at 50 rows. The workflow receipt uses its fetched row count, so it can understate the matching total. Demo the Support filter and pagination without using the receipt as an exact count.
+Support lists are paginated at 50 rows. The workflow receipt displays the full authorized matching count separately from the rows returned. The same distinction applies to Payment workflow receipts.
 
 ### Technical walkthrough
 

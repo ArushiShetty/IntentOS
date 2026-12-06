@@ -1,13 +1,15 @@
 """Release API bounds and Supabase query-contract regression."""
 import json
+from datetime import datetime, timezone
+from uuid import uuid4
 
 import httpx
 import pytest
 
 from app.auth import issue_dev_token
-from app.repository import DEMO_WORKSPACE_ID
+from app.repository import DEMO_USERS, DEMO_WORKSPACE_ID, ISOLATED_WORKSPACE_ID
 from app.supabase_repo import SupabaseRepository, _literal_search
-from test_checkpoint_12_context import client, login, rows
+from test_checkpoint_12_context import client, interpret, login, plan, rows
 
 
 @pytest.mark.parametrize('path', ['transactions', 'tickets', 'products', 'runs'])
@@ -153,3 +155,72 @@ def test_csv_cannot_emit_spreadsheet_formulas_from_records(client, monkeypatch):
     cells = next(csv.DictReader(io.StringIO(response.text)))
     assert cells['reference'] == "'+123" and cells['customer_label'] == "' =2+2"
     assert cells['failure_code'] == "'@SUM(A1)" and cells['amount_inr'] == '42.00'
+
+def test_workflow_totals_preserve_filter_scope_and_result_caps(client):
+    repo = client.app.state.repo
+    conn = repo._connect()
+    foreign_ticket = str(uuid4())
+    selected_ticket = str(uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        fixtures = [(DEMO_WORKSPACE_ID, idx) for idx in range(104)] + [(ISOLATED_WORKSPACE_ID, 104)]
+        for workspace, idx in fixtures:
+            tx_id = str(uuid4())
+            conn.execute(
+                'INSERT INTO transactions (id, workspace_id, reference, customer_label, amount_minor, status, created_at) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (tx_id, workspace, f'COUNT-CASE-{idx:03}', 'Count regression merchant', 100, 'failed', now),
+            )
+            if idx < 54 or workspace == ISOLATED_WORKSPACE_ID:
+                ticket_id = foreign_ticket if workspace == ISOLATED_WORKSPACE_ID else selected_ticket if idx == 0 else str(uuid4())
+                creator_id = DEMO_USERS[3 if workspace == ISOLATED_WORKSPACE_ID else 1]['id']
+                status = 'resolved' if idx in (52, 53) else 'open'
+                conn.execute(
+                    'INSERT INTO tickets (id, workspace_id, transaction_id, summary, status, created_by, created_at) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    (ticket_id, workspace, tx_id, 'Count regression case', status, creator_id, now),
+                )
+        conn.commit()
+    finally:
+        repo._close(conn)
+
+    viewer = login(client, 3)
+
+    def execute(text, filters):
+        intent = interpret(client, viewer, text)
+        intent['filters'].update(filters)
+        run = plan(client, viewer, intent)
+        response = client.post(f"/runs/{run['id']}/execute", headers=viewer)
+        assert response.status_code == 200, response.text
+        return response.json()['run']['result']
+
+    tickets = execute('Show open support tickets', {'search': 'Count regression merchant'})
+    assert tickets['tickets_total'] == 52 and len(tickets['tickets']) == 50
+    offset = client.get('/tickets', headers=viewer, params={'status': 'open', 'search': 'Count regression merchant', 'offset': 50})
+    assert offset.status_code == 200 and len(offset.json()['items']) == 2
+    scoped = execute('Show open support tickets', {
+        'search': 'Count regression merchant', 'ticket_ids': [selected_ticket, foreign_ticket, 'invalid.id'],
+    })
+    assert scoped['tickets_total'] == 1 and [item['id'] for item in scoped['tickets']] == [selected_ticket]
+
+    payments = execute('Show failed payments', {'search': 'Count regression merchant'})
+    assert payments['transactions_total'] == 104 and len(payments['transactions']) == 100
+
+
+def test_hosted_ticket_count_keeps_the_same_scope_as_the_page(monkeypatch):
+    repo = SupabaseRepository('https://postgrest.test', 'test-only')
+    ticket_id = str(uuid4())
+
+    def route(request):
+        params = request.url.params
+        assert request.headers['prefer'] == 'count=exact'
+        assert params['workspace_id'] == 'eq.scoped' and params['status'] == 'eq.open'
+        assert params['id'] == f'in.({ticket_id})'
+        assert params['limit'] == '1' and params['offset'] == '0'
+        assert params['or'] == '(summary.imatch."merchant",payment_match.not.is.null)'
+        return httpx.Response(206, headers={'Content-Range': '0-0/1'}, json=[{'id': ticket_id}])
+
+    with httpx.Client(base_url=repo.base_url, transport=httpx.MockTransport(route)) as transport:
+        monkeypatch.setattr(repo, '_client', transport)
+        items, count = repo.list_tickets_with_count('scoped', status='open', search='merchant', limit=1, ticket_ids=[ticket_id])
+        assert count == 1 and items[0]['id'] == ticket_id

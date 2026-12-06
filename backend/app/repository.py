@@ -639,6 +639,35 @@ class Repository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        rows, _ = self._read_tickets(workspace_id, status, search, limit, offset)
+        return rows
+
+    def list_tickets_with_count(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        *,
+        ticket_ids: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        rows, count = self._read_tickets(
+            workspace_id, status, search, limit, 0, include_count=True, ticket_ids=ticket_ids,
+        )
+        assert count is not None
+        return rows, count
+
+    def _read_tickets(
+        self,
+        workspace_id: str,
+        status: str | None,
+        search: str | None,
+        limit: int,
+        offset: int,
+        *,
+        include_count: bool = False,
+        ticket_ids: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int | None]:
         conn = self._connect()
         try:
             clauses = ['tk.workspace_id = ?']
@@ -653,8 +682,23 @@ class Repository:
                     for column in ('t.reference', 'tk.summary', 't.customer_label', 't.failure_code')
                 ) + ')')
                 params.extend([term] * 4)
+            if ticket_ids is not None:
+                if not ticket_ids:
+                    return [], 0
+                clauses.append('tk.id IN (' + ','.join('?' for _ in ticket_ids) + ')')
+                params.extend(ticket_ids)
             where_sql = ' AND '.join(clauses)
-            params.extend([max(1, min(limit, 200)), max(0, offset)])
+            from_sql = """
+                FROM tickets tk
+                JOIN transactions t
+                  ON t.workspace_id = tk.workspace_id AND t.id = tk.transaction_id
+                JOIN users u ON u.id = tk.created_by
+            """
+            count = None
+            if include_count:
+                conn.execute('BEGIN')
+                count = int(conn.execute(f"SELECT COUNT(*) {from_sql} WHERE {where_sql}", params).fetchone()[0])
+            page_params = [*params, max(1, min(limit, 200)), max(0, offset)]
             rows = conn.execute(
                 f"""
                 SELECT
@@ -666,18 +710,17 @@ class Repository:
                   t.status AS transaction_status,
                   t.failure_code,
                   u.name AS created_by_name
-                FROM tickets tk
-                JOIN transactions t
-                  ON t.workspace_id = tk.workspace_id AND t.id = tk.transaction_id
-                JOIN users u ON u.id = tk.created_by
+                {from_sql}
                 WHERE {where_sql}
                 ORDER BY tk.created_at DESC, tk.id ASC
                 LIMIT ? OFFSET ?
                 """,
-                params,
+                page_params,
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [dict(r) for r in rows], count
         finally:
+            if include_count and conn.in_transaction:
+                conn.rollback()
             self._close(conn)
 
     def update_ticket_status(

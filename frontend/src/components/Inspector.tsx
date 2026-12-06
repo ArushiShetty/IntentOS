@@ -203,7 +203,13 @@ export function Inspector({
     interpreted?.unsupported_reason ||
     null;
 
-  // Derive Level-1 Outcome Receipt cleanly from actual execution state
+  const matchSummary = (noun: string, shown: number, total: unknown) => {
+    if (typeof total !== 'number') return `${shown} ${noun}${shown === 1 ? '' : 's'} shown`;
+    const matches = `${total.toLocaleString('en-IN')} matching ${noun}${total === 1 ? '' : 's'}`;
+    return total > shown ? `${matches} (${shown} in this result)` : matches;
+  };
+
+  // Derive the receipt from the actual execution state.
   let receiptHeadline = title;
   let receiptDetail = outcomeMsg || '';
 
@@ -231,7 +237,7 @@ export function Inspector({
       }
     } else if (obj === 'filter_payments') {
       receiptHeadline = 'Payments filtered';
-      receiptDetail = `${txsList.length} matching transaction${txsList.length === 1 ? '' : 's'} shown`;
+      receiptDetail = matchSummary('transaction', txsList.length, run.result?.transactions_total);
     } else if (obj === 'compare_products' && comparisonObj?.products) {
       receiptHeadline = 'Comparison ready';
       receiptDetail = `${comparisonObj.products.length} products compared side by side`;
@@ -252,7 +258,7 @@ export function Inspector({
     } else if (obj === 'list_tickets') {
       const tkItems = (run?.result?.tickets || []) as Ticket[];
       receiptHeadline = 'Support queue updated';
-      receiptDetail = `${tkItems.length} ticket${tkItems.length === 1 ? '' : 's'} matching filter`;
+      receiptDetail = matchSummary('ticket', tkItems.length, run.result?.tickets_total);
     } else if (obj === 'query_activity') {
       receiptHeadline = 'Activity filtered';
       receiptDetail = `${activityTotal ?? ((run?.result?.activity_runs as unknown[] | undefined)?.length ?? 0)} authorized workflow run(s)`;

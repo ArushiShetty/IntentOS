@@ -1,6 +1,7 @@
 """Universal workflow executor with server verification vs client UI dispatch."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -28,6 +29,9 @@ ALLOWLISTED_UI_ACTIONS = frozenset({
     'SET_ACTIVITY_FILTERS',
     'finalize_support_handoff',
 })
+
+
+_TICKET_UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
 def execute_run(
@@ -341,7 +345,7 @@ def _execute_step(
             else None
         )
         to_iso = filters.get('date_to')
-        txs = repo.list_transactions(
+        txs, count = repo.list_transactions_with_count(
             ws_id,
             status=status_f,
             from_iso=from_iso,
@@ -352,7 +356,8 @@ def _execute_step(
             limit=100,
         )
         bag['transactions'] = txs
-        return {'count': len(txs), 'status_filter': status_f or 'all', 'time_range_days': days}
+        bag['transactions_total'] = count
+        return {'count': len(txs), 'total_count': count, 'status_filter': status_f or 'all', 'time_range_days': days}
 
     if action_name == 'query_unresolved_failed':
         approved_ids = set(plan_obj.get('target_transaction_ids') or [])
@@ -392,12 +397,22 @@ def _execute_step(
             bag['selected_ticket_ids'] = [rel_tk['id']]
             bag['tickets'] = tks
             return {'count': len(tks), 'status_filter': 'all', 'search': (bag.get('transaction') or {}).get('reference') or '', 'ticket_ids': [rel_tk['id']]}
-        tks = repo.list_tickets(ws_id, status=st, search=search_q, limit=50)
+        scoped_ids = None
         if ticket_ids:
-            tks = [t for t in tks if t['id'] in ticket_ids]
+            if len(ticket_ids) > 200:
+                raise ValueError('Ticket selection exceeds the supported limit.')
+            scoped_ids = sorted(
+                ticket_id for ticket_id in ticket_ids
+                if isinstance(ticket_id, str) and _TICKET_UUID.fullmatch(ticket_id)
+            )
+        tks, count = repo.list_tickets_with_count(
+            ws_id, status=st, search=search_q, limit=50, ticket_ids=scoped_ids,
+        )
+        if ticket_ids:
             bag['selected_ticket_ids'] = [t['id'] for t in tks]
         bag['tickets'] = tks
-        return {'count': len(tks), 'status_filter': st, 'search': search_q or '', 'ticket_ids': [t['id'] for t in tks]}
+        bag['tickets_total'] = count
+        return {'count': len(tks), 'total_count': count, 'status_filter': st, 'search': search_q or '', 'ticket_ids': [t['id'] for t in tks]}
 
     if action_name == 'resolve_support_ticket':
         require_write_role(actor)
@@ -537,7 +552,10 @@ def _build_result_payload(intent: dict[str, Any], bag: dict[str, Any]) -> dict[s
     if obj == 'investigate_payment':
         return {**base, 'transaction': bag.get('transaction'), 'related_ticket': bag.get('related_ticket')}
     if obj == 'filter_payments':
-        return {**base, 'transactions': bag.get('transactions') or [], 'filters': intent.get('filters') or {}}
+        return {
+            **base, 'transactions': bag.get('transactions') or [],
+            'transactions_total': bag.get('transactions_total'), 'filters': intent.get('filters') or {},
+        }
     if obj == 'triage_failed_payments':
         return {
             **base,
@@ -547,7 +565,7 @@ def _build_result_payload(intent: dict[str, Any], bag: dict[str, Any]) -> dict[s
             'skipped_duplicates': bag.get('skipped_existing') or [],
         }
     if obj == 'list_tickets':
-        return {**base, 'tickets': bag.get('tickets') or []}
+        return {**base, 'tickets': bag.get('tickets') or [], 'tickets_total': bag.get('tickets_total')}
     if obj == 'open_linked_ticket':
         return {
             **base,

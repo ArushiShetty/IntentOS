@@ -281,6 +281,35 @@ class SupabaseRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        rows, _ = self._read_tickets(workspace_id, status, search, limit, offset)
+        return rows
+
+    def list_tickets_with_count(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        *,
+        ticket_ids: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        rows, count = self._read_tickets(
+            workspace_id, status, search, limit, 0, include_count=True, ticket_ids=ticket_ids,
+        )
+        assert count is not None
+        return rows, count
+
+    def _read_tickets(
+        self,
+        workspace_id: str,
+        status: str | None,
+        search: str | None,
+        limit: int,
+        offset: int,
+        *,
+        include_count: bool = False,
+        ticket_ids: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int | None]:
         params: list[tuple[str, str]] = [
             ('workspace_id', f'eq.{workspace_id}'),
             ('select', '*,transactions(reference,customer_label,amount_minor,currency,status,failure_code)'),
@@ -297,9 +326,20 @@ class SupabaseRepository:
                 ('payment_match.or', f'(reference.imatch.{term},customer_label.imatch.{term},failure_code.imatch.{term})'),
                 ('or', f'(summary.imatch.{term},payment_match.not.is.null)'),
             ])
-        resp = self._request('GET', '/tickets', params=params)
+        if ticket_ids is not None:
+            if not ticket_ids:
+                return [], 0
+            params.append(('id', f'in.({",".join(ticket_ids)})'))
+        headers = {'Prefer': 'count=exact'} if include_count else None
+        resp = self._request('GET', '/tickets', params=params, extra_headers=headers)
         resp.raise_for_status()
-        return [self._normalize_ticket(row) for row in resp.json()]
+        rows = [self._normalize_ticket(row) for row in resp.json()]
+        if not include_count:
+            return rows, None
+        count = resp.headers.get('content-range', '').rsplit('/', 1)[-1]
+        if not count.isdecimal():
+            raise RuntimeError('Exact ticket count was not returned by the data provider.')
+        return rows, int(count)
 
     def update_ticket_status(
         self, workspace_id: str, ticket_id: str, status: str, *, expected_status: str | None = None

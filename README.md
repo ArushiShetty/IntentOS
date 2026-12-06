@@ -99,7 +99,7 @@ AI tools assisted with planning, implementation, visual refinement, testing, and
 
 ## Author
 
-Arushi Shetty
+**Arushi Shetty** is the individual project developer. Development was AI-assisted, as documented in the [AI and third-party disclosure](docs/THIRD_PARTY_DISCLOSURE.md).
 
 Designed and developed for SpectoV National Hackathon 2026 — Web Development Track.
 

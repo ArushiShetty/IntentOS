@@ -1,87 +1,106 @@
 # IntentOS
 
-**The web, on your terms.**
+**Your goals. Not menus.**
 
-IntentOS is an intent-driven workspace for **SpectoV National Hackathon 2026 (SNH-WD-05)**. Users describe a goal in the Intent Console. IntentOS turns it into a permitted workflow, executes the server and UI actions, verifies the result, and records the run in Activity. The demo uses synthetic records.
+**Live application** [intentos-snh26.vercel.app](https://intentos-snh26.vercel.app) · [Oregon API health](https://intentos-snh26-api-oregon.onrender.com/health) · [Final release](https://github.com/ArushiShetty/IntentOS/tree/snh26-oregon-receipts-final)
 
-- [Open IntentOS](https://intentos-snh26.vercel.app)
-- [Oregon backend health](https://intentos-snh26-api-oregon.onrender.com/health)
-- [Deployed frontend source](https://github.com/ArushiShetty/IntentOS/commit/71ae8254ed0d3d8af3f3ceb435e68ece57ea7beb)
-- [Deployed backend source](https://github.com/ArushiShetty/IntentOS/commit/71ae8254ed0d3d8af3f3ceb435e68ece57ea7beb)
+SpectoV National Hackathon 2026 (SNH'26) · Web Development · **SNH-WD-05**
+
+## Overview
+
+Investigating a failed payment, finding its support ticket, or preparing a report often means repeating searches across several screens. In IntentOS, users describe the goal in Intent Studio. The application resolves the request, plans actions within the user's permissions, opens the relevant workspace view, and records the verified outcome in Activity. All demo data is synthetic.
+
+| Challenge | What to try |
+| --- | --- |
+| Investigate a failed payment | Find the failure reason for PAY-SYN-1001, then open its linked support ticket. |
+| Compare three products | Compare three laptops under INR 80,000 in the same view. |
+| Prepare a monthly report | Generate a report for the previous calendar month and export the CSV. |
 
 ## Evaluator access
 
-Open [Sign in](https://intentos-snh26.vercel.app/login) in a fresh browser session and use the restricted synthetic account supplied by the submission owner. `viewer@intentos.local` is for read-only evaluation. `operator@intentos.local` can preview approval-gated writes. The owner shares passwords separately. Use disposable fixtures to approve changes. In the shared evaluator workspace, cancel any write preview you open.
+Open the [sign-in page](https://intentos-snh26.vercel.app/login) in a fresh browser session. Request the designated synthetic account credentials from the submission owner through a private channel. The viewer account is read-only. The operator account can preview approval-gated changes. Cancel any write preview in the shared demo workspace.
 
-1. Run `Find why PAY-SYN-1001 failed.` and inspect the selected payment and its failure reason.
-2. Run `Show its related support ticket.` to check contextual follow-up. Open the Workflow Inspector or Activity to see the recorded outcome.
-3. Run `Compare three laptops under INR 80,000.` or `Prepare a report using last month's data.` For reports, export the CSV from the result view.
+1. Run `Find why PAY-SYN-1001 failed.` from Overview. Repeat it with the payment detail open to see the planner reuse the current state. Then run `Show its related support ticket.`
+2. Run `Compare three laptops under INR 80,000.`
+3. Run `Prepare a report using last month's data.` and select **Export CSV**.
 
-[Evaluator guide](docs/EVALUATOR_AND_DEMO_GUIDE.md) ? [Manual acceptance checklist](MANUAL_TEST_CHECKLIST.md)
-
-## SNH-WD-05 challenge mapping
-
-| Challenge objective | Evaluation path |
-| --- | --- |
-| Find why a payment failed | Investigate PAY-SYN-1001, inspect the highlighted failure, and ask for its linked ticket. |
-| Compare three products | Compare three laptops within a budget and inspect the resulting comparison table. |
-| Prepare a report using last month?s data | Generate the previous calendar month?s report and export its matching CSV. |
+See the [evaluator guide](docs/EVALUATOR_AND_DEMO_GUIDE.md) for the walkthrough and the [manual acceptance checklist](MANUAL_TEST_CHECKLIST.md) for additional scenarios.
 
 ## Production screenshots
 
-[Public landing](docs/screenshots/production-home.png) ? [Intent Studio](docs/screenshots/production-studio.png) ? [Mobile Intent Studio](docs/screenshots/production-mobile.png)
+![Intent Studio and the authenticated Overview workspace](docs/screenshots/production-studio.png)
 
-## Architecture and features
+[Public homepage](docs/screenshots/production-home.png) · [Desktop workspace](docs/screenshots/production-studio.png) · [Mobile workspace](docs/screenshots/production-mobile.png)
 
-| Layer | Implementation |
-| --- | --- |
-| Workspace | React, TypeScript and Vite provide Intent Studio and the Products, Payments, Support, Reports and Activity views. |
-| Interpretation | FastAPI resolves supported objectives and validates contextual record references. Gemini is optional. Explicit supported language is required for write intent. |
-| Planning | Dijkstra finds the minimum configured action cost over registered actions with nonnegative costs, role filtering, relevance pruning and a 2,000-state search bound. The inspector compares equivalent plans from fresh and reusable application state. |
-| Execution and audit | Server checks bind the scope and approval to the stored plan. Server verification checks outcomes, and an allowlisted UI dispatcher acknowledges rendered destinations. Supabase Auth and workspace membership enforce access. Migration 006 scopes direct audit reads and reserves ticket and audit writes for the API. |
+## Architecture
 
 ```mermaid
 flowchart LR
-  Studio["Intent Studio"] --> API["FastAPI and workspace authorization"]
-  API --> Planner["Dijkstra planner and action registry"]
-  Planner --> Gate{"Write approval required?"}
-  Gate -->|Approved or read-only| Execute["Executor and verification"]
-  Gate -->|Cancelled| Audit["Scoped Activity audit"]
-  Execute --> Data["Supabase Auth and PostgreSQL"]
+  Studio["Intent Studio"] --> API["FastAPI: interpret and authorize"]
+  API --> Plan["Dijkstra planner and action registry"]
+  Plan --> Gate{"Approval required?"}
+  Gate -->|Read-only or approved| Execute["Execute and verify"]
+  Gate -->|Cancelled| Audit["Scoped Activity log"]
+  Execute --> Data["Supabase PostgreSQL"]
   Execute --> UI["Allowlisted UI actions"]
+  Execute --> Audit
   UI --> Audit
 ```
 
-The deployed workspace includes Products, Payments, Support, Reports and Activity. Other domains can use the same planner by registering actions with domain-specific adapters for execution and verification. The inventory adapter is a tested extension fixture. External integrations described in the extensibility guide are prospective.
+- **Workspace.** React, TypeScript, and Vite power Intent Studio and the Products, Payments, Support, Reports, and Activity views.
+- **Interpretation.** FastAPI validates contextual references and uses deterministic parsing and Gemini structured output. Writes require explicit supported intent and server-side approval.
+- **Planning.** Dijkstra minimizes configured action cost across registered actions, with role filtering, relevance pruning, and a 2,000-state search bound. The inspector reports what the plan reused. The verified payment example took five steps from Overview and zero additional steps with the matching detail open.
+- **Security and execution.** Supabase Auth provides identity. The API enforces workspace membership, roles, and the approved record scope. Supabase migration 006 scopes audit reads and reserves ticket and audit writes for the API. The executor verifies outcomes and the UI dispatcher acknowledges rendered destinations.
+- **Extensibility.** New domains can register actions and supply adapters for execution and verification. The inventory adapter is a tested extension fixture. The five workspace modules above are deployed.
 
-[Architecture](docs/ARCHITECTURE.md) ? [Extensibility and inventory adapter](docs/EXTENSIBILITY.md) ? [Registering a service](docs/ADDING_A_SERVICE.md)
+[Architecture details](docs/ARCHITECTURE.md) · [Extensibility and inventory fixture](docs/EXTENSIBILITY.md) · [Service registration](docs/ADDING_A_SERVICE.md)
 
 ## Local setup
 
-From the canonical checkout at `C:\intentos\IntentOS`, use Python 3.11 and Node.js with npm. Copy the environment templates to `backend/.env` and `frontend/.env` only if you need overrides. For the local SQLite and dev-auth mode, leave the Supabase keys blank. Set `VITE_API_URL=http://localhost:8000` and leave the frontend Supabase values blank. Keep private environment files out of Git. Apply Supabase migrations 001 through 006 in order only when provisioning a fresh hosted database.
+Install Python 3.11, Node.js, and npm. Run these commands from the repository root in two terminals. Local development uses seeded SQLite and development sign-in by default.
 
-```powershell
-# Terminal 1
-Set-Location C:\intentos\IntentOS\backend
+**Backend**
+
+```sh
+cd backend
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.lock
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
 
-# Terminal 2
-Set-Location C:\intentos\IntentOS\frontend
+Activate the virtual environment with `source .venv/bin/activate` on macOS or Linux, or `.\.venv\Scripts\Activate.ps1` in PowerShell. Then run the backend commands.
+
+```sh
+python -m pip install -r requirements.lock
+python -m uvicorn app.main:app --reload --port 8000
+```
+
+**Frontend**
+
+```sh
+cd frontend
 npm ci
 npm run dev
 ```
 
-## Validation and benchmarks
+Open [localhost:5173](http://localhost:5173). For local overrides, use [backend/.env.example](backend/.env.example) and [frontend/.env.example](frontend/.env.example) as references. Leave Supabase values unset for SQLite development and point `VITE_API_URL` to `http://localhost:8000`. Keep private environment files out of Git.
 
-- The validated release passed **125 backend tests**, TypeScript, the production build and Chromium acceptance. Backend coverage was **76% combined**, **97% planner** and **91% executor**. Hosted smoke tests verified role and workspace isolation, approval cancellation, persisted resolution and scoped audit visibility. The final production checks also covered desktop, tablet and mobile routing, session restoration, exact approval preview and cancellation, CSV contents and a payment plan that went from five steps to zero with reusable view state. [Test report and reproduction commands](TEST_REPORT.md) ? [Final production acceptance](TEST_REPORT.md#oregon-production-recovery)
-- The local SQLite benchmark measured 1K, 10K and 100K synthetic transactions with three warmups and 20 samples per operation. All 420 measured samples passed. Median and nearest-rank p95 are reported per operation. A separate CPU-only run measured planner performance through 4,028 actions. The SQLite results describe local behavior. Hosted PostgreSQL query plans and scale timings remain unverified. [Methodology and results](docs/SCALE_BENCHMARK_RESULTS.md) ? [Raw results](docs/SCALE_BENCHMARK_RESULTS.csv)
+## Verification and benchmarks
 
-## Hosting and known limitations
+- **Production verification.** The Oregon API and deployed browser verified genuine Gemini interpretation, authentication and workspace isolation, contextual follow-up, approval cancellation, scoped audit, and CSV export. The final receipt correction verified 52 authorized open tickets with 50 rows returned and 104 authorized failed payments with 100 rows returned in disposable fixtures. [Production results](TEST_REPORT.md#oregon-production-recovery) · [Final receipt checks](TEST_REPORT.md#final-receipt-count-correction)
+- **Regression.** The release baseline passed 125 backend tests. The final receipt correction passed 97 targeted backend tests, TypeScript, the production build, and the deployed browser checks. [Test report](TEST_REPORT.md)
+- **Local benchmarks.** SQLite runs at 1K, 10K, and 100K synthetic transactions passed all 420 measured samples. Each operation and dataset used three warmups and 20 samples. A separate CPU-only benchmark exercised the planner with 4,028 registered actions. These results describe local test conditions. Hosted PostgreSQL performance at those sizes remains unverified. [Methodology and results](docs/SCALE_BENCHMARK_RESULTS.md) · [Raw CSV](docs/SCALE_BENCHMARK_RESULTS.csv)
 
-Vercel Hobby serves the frontend and Render Free in Oregon serves the API. The backend may sleep after inactivity, so allow the first request to warm up before a demo. Production verified five unfamiliar read-only objectives through Gemini and confirmed Gemini interpretation in the live browser. Deterministic interpretation remains available. Support and Payments workflow receipts report the full authorized matching total and label how many rows the workflow returned. The submission owner confirmed the designated operator signed in from incognito. Share evaluator credentials privately.
+## Hosting and limitations
+
+Vercel Hobby serves the frontend. Render Free in Oregon serves the API and may cold-start after inactivity. Deterministic interpretation remains available when Gemini is unavailable. Unsupported objectives may need to be restated using the supported workflows in the evaluator guide. Both production builds use [source revision `71ae825`](https://github.com/ArushiShetty/IntentOS/commit/71ae8254ed0d3d8af3f3ceb435e68ece57ea7beb).
 
 ## AI assistance
 
-AI tools assisted with development, visual refinement, release integration and testing. Gemini is an optional runtime interpretation provider with structured output. Server-side authorization and approval govern execution. [Third-party and AI disclosure](docs/THIRD_PARTY_DISCLOSURE.md)
+AI tools assisted with planning, implementation, visual refinement, testing, and release documentation. The running application uses Gemini for structured intent interpretation when available. Authorization, approval, and execution are enforced by the application. [Full AI and third-party disclosure](docs/THIRD_PARTY_DISCLOSURE.md)
+
+## Author
+
+Arushi Shetty
+
+Designed and developed for SpectoV National Hackathon 2026 — Web Development Track.
+
+GitHub: [https://github.com/ArushiShetty](https://github.com/ArushiShetty)

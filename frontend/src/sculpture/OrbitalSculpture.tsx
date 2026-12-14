@@ -315,6 +315,7 @@ export function OrbitalSculpture({
 }) {
   const [webgl, setWebgl] = useState(false);
   const [webglReady, setWebglReady] = useState(false);
+  const [economyMode, setEconomyMode] = useState(false);
   const [inView, setInView] = useState(true);
   const [tabVisible, setTabVisible] = useState(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -325,11 +326,12 @@ export function OrbitalSculpture({
   const reduced =
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const quality = useMemo(() => detectAdaptiveQuality(compact), [compact]);
+  const lowPower = economyMode || quality.lowPower;
 
   useEffect(() => {
     try {
       const c = document.createElement('canvas');
-      const gl = c.getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+      const gl = c.getContext('webgl2');
       setWebgl(Boolean(gl));
       gl?.getExtension('WEBGL_lose_context')?.loseContext();
     } catch {
@@ -391,11 +393,11 @@ export function OrbitalSculpture({
       {webgl ? (
         <Canvas
           frameloop={activeLoop ? 'always' : 'demand'}
-          dpr={[1, quality.maxDpr]}
+          dpr={economyMode ? [0.75, 0.85] : [1, quality.maxDpr]}
           gl={{
             antialias: !quality.lowPower,
             alpha: true,
-            powerPreference: 'high-performance',
+            powerPreference: quality.lowPower ? 'low-power' : 'high-performance',
           }}
           camera={{ position: [0, 0, compact ? 4.85 : 4.45], fov: 34 }}
           onCreated={({ gl }) => {
@@ -405,20 +407,23 @@ export function OrbitalSculpture({
             const canvas = gl.domElement;
             const onLost = (ev: Event) => {
               ev.preventDefault();
+              setWebglReady(false);
               setWebgl(false);
             };
-            const onRestored = () => setWebgl(true);
             canvas.addEventListener('webglcontextlost', onLost, { once: true });
-            canvas.addEventListener('webglcontextrestored', onRestored, { once: true });
           }}
         >
-          <RenderBudget active={activeLoop} onReady={() => setWebglReady(true)} onOverBudget={() => setWebgl(false)} />
+          <RenderBudget
+            active={activeLoop && !economyMode}
+            onReady={() => setWebglReady(true)}
+            onOverBudget={() => setEconomyMode(true)}
+          />
           <Suspense fallback={null}>
             <Scene
               mode={converge ? 'converge' : mode}
               reduced={reduced}
-              lowPower={quality.lowPower}
-              ringCount={quality.ringCount}
+              lowPower={lowPower}
+              ringCount={economyMode ? 6 : quality.ringCount}
               pointerRef={pointerRef}
               scrollProgressRef={scrollProgressRef}
             />

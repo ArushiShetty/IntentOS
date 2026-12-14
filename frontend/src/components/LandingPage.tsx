@@ -1,7 +1,7 @@
 import { useGSAP } from '@gsap/react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowRight } from 'lucide-react';
 
 import { Logo } from '../ui/Logo';
@@ -14,6 +14,18 @@ gsap.registerPlugin(useGSAP, ScrollTrigger);
 const OrbitalSculpture = lazy(() =>
   import('../sculpture/OrbitalSculpture').then((m) => ({ default: m.OrbitalSculpture })),
 );
+
+class OrbitBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
 
 interface LandingPageProps {
   isSignedIn: boolean;
@@ -356,9 +368,11 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
         <div className="hero-stage">
           {showLiveOrbit ? (
-            <Suspense fallback={orbitStill}>
-              <OrbitalSculpture converge={converge} scrollProgressRef={heroScrollRef} />
-            </Suspense>
+            <OrbitBoundary fallback={orbitStill}>
+              <Suspense fallback={orbitStill}>
+                <OrbitalSculpture converge={converge} scrollProgressRef={heroScrollRef} />
+              </Suspense>
+            </OrbitBoundary>
           ) : orbitStill}
         </div>
 

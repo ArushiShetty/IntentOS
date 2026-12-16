@@ -48,15 +48,15 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
   const magneticCtaRef = useRef<HTMLButtonElement>(null);
 
   const [prefersReduced, setPrefersReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [desktopPointer, setDesktopPointer] = useState(() => window.matchMedia('(min-width: 860px) and (pointer: fine)').matches);
-  const showLiveOrbit = desktopPointer && !prefersReduced;
+  const [desktopViewport, setDesktopViewport] = useState(() => window.matchMedia('(min-width: 860px)').matches);
+  const showLiveOrbit = desktopViewport && !prefersReduced;
 
   useEffect(() => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const desktop = window.matchMedia('(min-width: 860px) and (pointer: fine)');
+    const desktop = window.matchMedia('(min-width: 860px)');
     const update = () => {
       setPrefersReduced(reducedMotion.matches);
-      setDesktopPointer(desktop.matches);
+      setDesktopViewport(desktop.matches);
     };
     reducedMotion.addEventListener('change', update);
     desktop.addEventListener('change', update);

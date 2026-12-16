@@ -3932,3 +3932,13 @@ img {
 
   .shell .overview-suggestions button { min-height: 44px; padding-block: 6px; }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero .orbit-still {
+    animation: hero-orbit-rotate 48s linear infinite;
+  }
+}
+
+@keyframes hero-orbit-rotate {
+  to { transform: rotate(1turn); }
+}

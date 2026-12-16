@@ -144,9 +144,9 @@ function Ring({
     mesh.position.lerpVectors(startPos, ORIGIN, assemble);
 
     if (mode === 'converge') {
-      mesh.rotation.x = THREE.MathUtils.damp(mesh.rotation.x, Math.PI / 2 + index * 0.03, 3.8, clampedDt);
-      mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, 0.04 * index, 3.8, clampedDt);
-      mesh.rotation.z = THREE.MathUtils.damp(mesh.rotation.z, index * 0.42, 3.8, clampedDt);
+      mesh.rotation.x = THREE.MathUtils.damp(mesh.rotation.x, index * 0.012, 10, clampedDt);
+      mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, 0, 10, clampedDt);
+      mesh.rotation.z = THREE.MathUtils.damp(mesh.rotation.z, 0, 10, clampedDt);
       return;
     }
 
@@ -155,7 +155,7 @@ function Ring({
     const y = THREE.MathUtils.lerp(startRot.y, rest.y, assemble);
     const z = THREE.MathUtils.lerp(startRot.z, rest.z, assemble);
     mesh.rotation.x = x + (reduced ? 0 : Math.sin(spin.current * cfg.speed[0]) * 0.08);
-    mesh.rotation.y = y + (reduced ? 0 : spin.current * cfg.speed[1] * 0.24);
+    mesh.rotation.y = y + (reduced ? 0 : -spin.current * cfg.speed[1] * 0.24);
     mesh.rotation.z = z + (reduced ? 0 : Math.cos(spin.current * cfg.speed[2]) * 0.06);
   });
 
@@ -238,9 +238,9 @@ function Scene({
     const t = reduced ? 0 : elapsedRef.current;
     const scrollShift = reduced ? 0 : (scrollProgressRef?.current || 0) * 0.42;
     const tx = pointerRef.current.y * 0.14 + Math.sin(t * 0.2) * 0.03 + scrollShift * 0.25;
-    const ty = pointerRef.current.x * 0.18 + t * 0.048 + scrollShift;
-    group.current.rotation.x = THREE.MathUtils.damp(group.current.rotation.x, tx, 2.8, clampedDt);
-    group.current.rotation.y = THREE.MathUtils.damp(group.current.rotation.y, ty, 2.8, clampedDt);
+    const ty = mode === 'converge' ? 0 : pointerRef.current.x * 0.42 - t * 0.10 + scrollShift;
+    group.current.rotation.x = THREE.MathUtils.damp(group.current.rotation.x, mode === 'converge' ? 0 : tx, mode === 'converge' ? 10 : 2.8, clampedDt);
+    group.current.rotation.y = THREE.MathUtils.damp(group.current.rotation.y, ty, mode === 'converge' ? 10 : 2.8, clampedDt);
   });
 
   return (
@@ -381,6 +381,7 @@ export function OrbitalSculpture({
     <div
       ref={stageRef}
       className={`sculpture-stage ${compact ? 'compact' : ''}`}
+      onPointerDown={onMove}
       onPointerMove={onMove}
       onPointerLeave={() => {
         pointerRef.current = { x: 0, y: 0 };

@@ -48,22 +48,17 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
   const magneticCtaRef = useRef<HTMLButtonElement>(null);
 
   const [prefersReduced, setPrefersReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [desktopViewport, setDesktopViewport] = useState(() => window.matchMedia('(min-width: 860px)').matches);
-  const showLiveOrbit = desktopViewport && !prefersReduced;
+  const [entering, setEntering] = useState(false);
+  const entryTimer = useRef<number | null>(null);
 
   useEffect(() => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const desktop = window.matchMedia('(min-width: 860px)');
-    const update = () => {
-      setPrefersReduced(reducedMotion.matches);
-      setDesktopViewport(desktop.matches);
-    };
+    const update = () => setPrefersReduced(reducedMotion.matches);
     reducedMotion.addEventListener('change', update);
-    desktop.addEventListener('change', update);
     update();
     return () => {
       reducedMotion.removeEventListener('change', update);
-      desktop.removeEventListener('change', update);
+      if (entryTimer.current !== null) window.clearTimeout(entryTimer.current);
     };
   }, []);
 
@@ -289,7 +284,15 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
 
   const entryPath = isSignedIn ? '/app/overview' : '/login';
   const entryLabel = 'Enter the Intent Studio';
-  const enter = () => onNavigate(entryPath);
+  const enter = (animate = false) => {
+    if (entryTimer.current !== null) return;
+    if (!animate || prefersReduced) {
+      onNavigate(entryPath);
+      return;
+    }
+    setEntering(true);
+    entryTimer.current = window.setTimeout(() => onNavigate(entryPath), 550);
+  };
 
   const orbitStill = (
     <div className="sculpture-stage">
@@ -317,11 +320,11 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           </button>
           <div className="landing-entry-actions">
             {!isSignedIn && (
-              <button type="button" onClick={enter}>
+              <button type="button" onClick={() => enter()}>
                 Sign in
               </button>
             )}
-            <button type="button" className="btn btn-primary" onClick={enter}>
+            <button type="button" className="btn btn-primary" onClick={() => enter(true)}>
               {entryLabel}
             </button>
           </div>
@@ -356,7 +359,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
               onMouseLeave={resetMagnetic}
               onFocus={() => setConverge(true)}
               onBlur={resetMagnetic}
-              onClick={enter}
+              onClick={() => enter(true)}
             >
               {entryLabel} <ArrowRight size={16} aria-hidden="true" />
             </button>
@@ -366,11 +369,20 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
           </div>
         </div>
 
-        <div className="hero-stage">
-          {showLiveOrbit ? (
+        <div
+          className={entering ? 'hero-stage orbit-entering' : 'hero-stage'}
+          onPointerMove={(event) => {
+            if (prefersReduced) return;
+            const stage = event.currentTarget;
+            const bounds = stage.getBoundingClientRect();
+            stage.style.setProperty('--orbit-tilt', ((event.clientX - bounds.left) / bounds.width - 0.5) * 36 + 'deg');
+          }}
+          onPointerLeave={(event) => event.currentTarget.style.removeProperty('--orbit-tilt')}
+        >
+          {!prefersReduced ? (
             <OrbitBoundary fallback={orbitStill}>
               <Suspense fallback={orbitStill}>
-                <OrbitalSculpture converge={converge} scrollProgressRef={heroScrollRef} />
+                <OrbitalSculpture converge={converge || entering} scrollProgressRef={heroScrollRef} />
               </Suspense>
             </OrbitBoundary>
           ) : orbitStill}
@@ -418,7 +430,7 @@ export function LandingPage({ isSignedIn, onNavigate }: LandingPageProps) {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={enter}
+                onClick={() => enter(true)}
               >
                 {entryLabel} <ArrowRight size={16} aria-hidden="true" />
               </button>

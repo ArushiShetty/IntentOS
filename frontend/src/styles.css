@@ -3934,11 +3934,44 @@ img {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .hero .sculpture-stage {
+    perspective: 900px;
+    touch-action: pan-y;
+  }
+
   .hero .orbit-still {
-    animation: hero-orbit-rotate 48s linear infinite;
+    rotate: y var(--orbit-tilt, 0deg);
+    animation: hero-orbit-turn 8s ease-in-out infinite alternate;
+    transition: scale 520ms ease, opacity 520ms ease;
+  }
+
+  .hero .orbit-entering .orbit-still {
+    animation-play-state: paused;
+    scale: 0.76;
+    opacity: 0;
+  }
+
+  .hero .orbit-entering .sculpture-stage:has(.orbit-still)::after {
+    content: '';
+    position: absolute;
+    inset: 23% auto auto 50%;
+    width: min(48%, 27vh);
+    aspect-ratio: 1;
+    translate: -50% 0;
+    border-radius: 50%;
+    border: 4px solid #d9ccf5;
+    box-shadow: inset 0 0 7px #75609e, 0 0 9px #9381bc;
+    animation: hero-orbit-collapse 520ms ease both;
+    pointer-events: none;
   }
 }
 
-@keyframes hero-orbit-rotate {
-  to { transform: rotate(1turn); }
+@keyframes hero-orbit-turn {
+  from { transform: rotateY(24deg); }
+  to { transform: rotateY(-24deg); }
+}
+
+@keyframes hero-orbit-collapse {
+  from { opacity: 0; scale: 1.3; }
+  to { opacity: 1; scale: 1; }
 }

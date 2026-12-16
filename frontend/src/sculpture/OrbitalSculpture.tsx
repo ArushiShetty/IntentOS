@@ -145,7 +145,7 @@ function Ring({
 
     if (mode === 'converge') {
       mesh.rotation.x = THREE.MathUtils.damp(mesh.rotation.x, index * 0.012, 10, clampedDt);
-      mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, 0, 10, clampedDt);
+      mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, THREE.MathUtils.degToRad(88), 10, clampedDt);
       mesh.rotation.z = THREE.MathUtils.damp(mesh.rotation.z, 0, 10, clampedDt);
       return;
     }
